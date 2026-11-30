@@ -63,6 +63,7 @@ const ALL_CATEGORIES: Array<'all' | EditorAssetCategory> = [
   'nature',
   'interactive',
   'primitives',
+  'parts',
   'custom',
 ];
 
@@ -92,6 +93,8 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
   const [uniformScaleLock, setUniformScaleLock] = useState(true);
   const [imageShape, setImageShape] = useState<CustomImageShape>('panel');
   const [matchReplaceSize, setMatchReplaceSize] = useState(true);
+  const [includePartsInAll, setIncludePartsInAll] = useState(false);
+  const [replaceQuickGroup, setReplaceQuickGroup] = useState<'enterable' | 'platforms'>('enterable');
   const [fullMapOpen, setFullMapOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
@@ -105,14 +108,26 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
   const filteredAssets = useMemo(() => {
     const q = normSearch(assetSearch.trim());
     return catalog.filter((a) => {
-      if (activeCategory !== 'all' && a.category !== activeCategory) return false;
+      if (activeCategory === 'all') {
+        if (!includePartsInAll && !q && a.category === 'parts') return false;
+      } else if (a.category !== activeCategory) {
+        return false;
+      }
       if (q && !normSearch(a.label).includes(q) && !normSearch(a.id).includes(q)) return false;
       return true;
     });
-  }, [catalog, activeCategory, assetSearch, snapshot.catalogCount]);
+  }, [catalog, activeCategory, assetSearch, includePartsInAll, snapshot.catalogCount]);
 
   const enterableQuickPicks = useMemo(
     () => catalog.filter((a) => a.category === 'enterable').slice(0, 6),
+    [catalog, snapshot.catalogCount],
+  );
+
+  const platformQuickPicks = useMemo(
+    () =>
+      catalog
+        .filter((a) => a.category === 'platforms' || a.id.startsWith('comp:'))
+        .slice(0, 6),
     [catalog, snapshot.catalogCount],
   );
 
@@ -228,6 +243,16 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
           {asset.isEnterable && (
             <span className="absolute top-1 left-1 px-1 py-0.5 bg-emerald-600/95 text-white text-[8px] font-black uppercase tracking-wide">
               INTERIOR
+            </span>
+          )}
+          {!asset.isEnterable && (asset.id.startsWith('plat:') || asset.id.startsWith('comp:')) && (
+            <span className="absolute top-1 left-1 px-1 py-0.5 bg-amber-600/95 text-slate-950 text-[8px] font-black uppercase tracking-wide">
+              PRONTO
+            </span>
+          )}
+          {!asset.isEnterable && asset.category === 'parts' && (
+            <span className="absolute top-1 left-1 px-1 py-0.5 bg-slate-700/95 text-slate-200 text-[8px] font-black uppercase tracking-wide">
+              PEÇA
             </span>
           )}
           {asset.isCustom && (
@@ -632,25 +657,38 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
               </div>
 
               {/* Category Tabs */}
-              <div className="p-1.5 border-b border-slate-800 flex flex-wrap gap-1 bg-[#0b121c]">
-                {ALL_CATEGORIES.map((cat) => {
-                  const active = activeCategory === cat;
-                  const label = cat === 'all' ? 'Todos' : EDITOR_CATEGORY_LABELS[cat];
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setActiveCategory(cat)}
-                      className={`px-1.5 py-1 text-[9px] font-bold uppercase border cursor-pointer ${
-                        active
-                          ? 'bg-amber-500 text-slate-950 border-amber-300'
-                          : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+              <div className="p-1.5 border-b border-slate-800 space-y-1 bg-[#0b121c]">
+                <div className="flex flex-wrap gap-1">
+                  {ALL_CATEGORIES.map((cat) => {
+                    const active = activeCategory === cat;
+                    const label = cat === 'all' ? 'Prontos (Todos)' : EDITOR_CATEGORY_LABELS[cat];
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setActiveCategory(cat)}
+                        className={`px-1.5 py-1 text-[9px] font-bold uppercase border cursor-pointer ${
+                          active
+                            ? 'bg-amber-500 text-slate-950 border-amber-300'
+                            : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeCategory === 'all' && !assetSearch.trim() && (
+                  <label className="flex items-center gap-1.5 text-[9px] text-slate-400 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={includePartsInAll}
+                      onChange={(e) => setIncludePartsInAll(e.target.checked)}
+                      className="accent-amber-400"
+                    />
+                    <span>Incluir peças avulsas (telhados/paredes/subpartes)</span>
+                  </label>
+                )}
               </div>
 
               {/* Visual Asset Thumbnail Grid */}
@@ -766,7 +804,7 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                         </div>
                       </div>
 
-                      {/* Quick Replace Section (Especially useful for Hollow Shells!) */}
+                      {/* Quick Replace Section */}
                       <div
                         className={`p-2 border space-y-1.5 ${
                           sel.isHollowShell
@@ -774,10 +812,10 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                             : 'bg-slate-900/70 border-slate-700'
                         }`}
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span className="text-[9px] font-black uppercase text-amber-300 flex items-center gap-1">
                             <Replace className="w-3 h-3" />
-                            <span>Substituir por Casa c/ Interior</span>
+                            <span>Trocar por Completo</span>
                           </span>
                           <label className="flex items-center gap-1 text-[9px] text-slate-300 cursor-pointer">
                             <input
@@ -790,8 +828,36 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                           </label>
                         </div>
 
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setReplaceQuickGroup('enterable')}
+                            className={`py-1 text-[8px] font-black uppercase border cursor-pointer ${
+                              replaceQuickGroup === 'enterable'
+                                ? 'bg-emerald-600 text-white border-emerald-400'
+                                : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            Casas c/ Interior
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReplaceQuickGroup('platforms')}
+                            className={`py-1 text-[8px] font-black uppercase border cursor-pointer ${
+                              replaceQuickGroup === 'platforms'
+                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            Galpões & Plataformas
+                          </button>
+                        </div>
+
                         <div className="grid grid-cols-3 gap-1">
-                          {enterableQuickPicks.map((p) => (
+                          {(replaceQuickGroup === 'enterable'
+                            ? enterableQuickPicks
+                            : platformQuickPicks
+                          ).map((p) => (
                             <button
                               key={p.id}
                               type="button"
@@ -820,11 +886,13 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                           type="button"
                           onClick={() => {
                             setLeftOpen(true);
-                            setActiveCategory('enterable');
+                            setActiveCategory(replaceQuickGroup === 'enterable' ? 'enterable' : 'platforms');
                           }}
                           className="w-full py-1 bg-slate-800 hover:bg-slate-700 text-[9px] font-bold text-emerald-300 uppercase cursor-pointer"
                         >
-                          Ver Todas as Casas c/ Interior →
+                          {replaceQuickGroup === 'enterable'
+                            ? 'Ver Todas as Casas c/ Interior →'
+                            : 'Ver Todas as Plataformas Prontas →'}
                         </button>
                       </div>
 
@@ -874,6 +942,25 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                               </label>
                             ))}
                           </div>
+                          <div className="grid grid-cols-5 gap-1 mt-1">
+                            {[-90, -45, 0, 45, 90].map((deg) => (
+                              <button
+                                key={deg}
+                                type="button"
+                                onClick={() =>
+                                  controller.setSelectedRotationDeg(
+                                    sel.rotationDeg.x,
+                                    deg === 0 ? 0 : sel.rotationDeg.y + deg,
+                                    sel.rotationDeg.z,
+                                  )
+                                }
+                                className="py-0.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[8px] font-mono text-slate-200 cursor-pointer"
+                                title={deg === 0 ? 'Zerar rotação Y' : `Girar Y ${deg > 0 ? '+' : ''}${deg}°`}
+                              >
+                                {deg === 0 ? '0°' : `${deg > 0 ? '+' : ''}${deg}°`}
+                              </button>
+                            ))}
+                          </div>
                         </div>
 
                         {/* Scale / Size */}
@@ -915,6 +1002,19 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                                   className="w-full bg-slate-950 border border-slate-700 px-1.5 py-1 text-[10px] font-mono text-white"
                                 />
                               </label>
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-4 gap-1 mt-1">
+                            {[0.5, 1, 1.5, 2].map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() => controller.setSelectedScale(s, s, s)}
+                                className="py-0.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[8px] font-mono text-cyan-200 cursor-pointer"
+                                title={`Definir escala ${s}x`}
+                              >
+                                {s}×
+                              </button>
                             ))}
                           </div>
                         </div>

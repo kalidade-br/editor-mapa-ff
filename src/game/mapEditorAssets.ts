@@ -17,6 +17,7 @@ export type EditorAssetCategory =
   | 'nature'
   | 'interactive'
   | 'primitives'
+  | 'parts'
   | 'custom';
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
@@ -68,12 +69,13 @@ export interface EditorSceneNodeSummary {
 
 export const EDITOR_CATEGORY_LABELS: Record<EditorAssetCategory, string> = {
   enterable: 'Casas c/ Interior',
-  structures: 'Galpões & Estruturas',
-  platforms: 'Plataformas & Pisos',
+  structures: 'Galpões & Complexos',
+  platforms: 'Plataformas Prontas',
   props: 'Objetos & Props',
   nature: 'Natureza',
   interactive: 'Interativos FF',
   primitives: 'Blocos & Rampas',
+  parts: 'Peças Avulsas',
   custom: 'Meus Uploads',
 };
 
@@ -112,14 +114,20 @@ export function normalizeAssetPivotBottomCenter(
   };
 }
 
+const SPLIT_PART_RE =
+  /^(roof|wall|ground|floor)\b|^house(\.\d+|\s|_concrete|_wood)|^building(_LOD0|_b_lod0|_damage_02|_office_lod0|\.\d+)|^commonbuilding_|^common_house|^hangar(01|\.)|^logcabin_lod0|^military outpost|^enterance_house|^warehouse_lod0|^garage\.|^tent1_|^tower_lod0|^ind3_building|^l_inside_metal_|^tankplatform|^mesh object|^petrol_station|^petrol_props|^gas_station|^pool_lod1|^pfb_cabin_winterlands|^airport buliding_b|^object_\d+$|^material_\d+|cargo_container_v1_ld\d*door/i;
+
 function classifyExtractedMesh(name: string, w: number, h: number, d: number): EditorAssetCategory {
   if (/tree|palm|pine|bush|shrub|hedge|rock|stone|cliff|grass|plant|fern|flower|cactus|log|trunk|foliage|snakeweed|leave/i.test(name)) {
     return 'nature';
   }
-  if (/plat|floor|ground|stair|ramp|deck|pavement|cementfactory_ground|longplat|tankplatform/i.test(name)) {
+  if (SPLIT_PART_RE.test(name.trim())) {
+    return 'parts';
+  }
+  if (/cementfactory_ground|stone bridge|wooden_pier|bridge|ramp|pier|dock|platform|longplat|stair/i.test(name)) {
     return 'platforms';
   }
-  if (/house|shed|tower|hangar|warehouse|garage|factory|building|wall|bridge|gate|roof|bunker|shack|tent|shelter|cabin|barrack|container|silo|tank|office|mill|observatory|church|clock|power_plant|crane|airport|pool|plane|petrol|outpost/i.test(name)) {
+  if (/house|shed|tower|hangar|warehouse|garage|factory|building|bridge|gate|bunker|shack|tent|shelter|cabin|barrack|container|silo|tank|office|mill|observatory|church|clock|power_plant|crane|airport|pool|plane|petrol|outpost|fence|barrier/i.test(name)) {
     return 'structures';
   }
   if (Math.max(w, d) >= 6.5 || h >= 3.2) {
@@ -133,31 +141,42 @@ export function formatCleanAssetLabel(rawName: string, fallbackPrefix = 'Objeto'
   if (friendly && friendly !== rawName) return friendly;
 
   const lower = rawName.toLowerCase();
-  if (/building_lod0_metal_04/i.test(rawName)) return 'Cobertura Galpão Claraboias (Factory)';
-  if (/building_lod0\.001_concrete_wall_01_d\.040/i.test(rawName)) return 'Base Concreto Galpão Mega (Factory)';
-  if (/l_inside_metal_longplat_a/i.test(lower)) return 'Plataforma Passarela Metal Longa';
-  if (/l_inside_metal_longplat_b/i.test(lower)) return 'Plataforma Metal Quadrada (9x9m)';
-  if (/l_inside_metal_stairs_a/i.test(lower)) return 'Escada Metal Industrial';
-  if (/l_inside_metal_pillar_a/i.test(lower)) return 'Pilar Metal Industrial';
+  if (/building_lod0_metal_04/i.test(rawName)) return 'Peça: Teto Claraboias Factory';
+  if (/building_lod0\.001_concrete_wall_01_d\.040/i.test(rawName)) return 'Peça: Base Concreto Factory';
+  if (/l_inside_metal_longplat_a/i.test(lower)) return 'Peça: Passarela Metal';
+  if (/l_inside_metal_longplat_b/i.test(lower)) return 'Peça: Deque Metal';
+  if (/l_inside_metal_stairs_a/i.test(lower)) return 'Peça: Escada Metal';
+  if (/l_inside_metal_pillar_a/i.test(lower)) return 'Peça: Pilar Metal';
   if (/l_dts_cementfactory_ground/i.test(lower)) return 'Plataforma Concreto Factory';
-  if (/tankplatform/i.test(lower)) return 'Plataforma Metálica Tanques';
+  if (/tankplatform/i.test(lower)) return 'Peça: Plataforma Tanques';
+  if (/pfb_cabin_winterlands_ceiling/i.test(lower)) return 'Peça: Teto Cabana Lobby';
+  if (/pfb_cabin_winterlands_ground/i.test(lower)) return 'Peça: Piso Cabana Lobby';
+  if (/pfb_cabin_winterlands_glass/i.test(lower)) return 'Peça: Vidraça Cabana Lobby';
+  if (/pfb_cabin_winterlands_door/i.test(lower)) return 'Peça: Porta Cabana Lobby';
   if (/power_plant_a/i.test(lower)) return 'Usina / Chaminé Gigante Factory';
-  if (/airport buliding/i.test(lower)) return 'Torre de Controle Aeroporto';
-  if (/l_crane01/i.test(lower)) return 'Guindaste Portuário';
-  if (/crane_lod/i.test(lower)) return 'Guindaste Gigante';
+  if (/airport buliding_a/i.test(lower)) return 'Torre de Controle Aeroporto';
+  if (/airport buliding_b/i.test(lower)) return 'Peça: Prédio Aeroporto';
+  if (/l_crane01/i.test(lower)) return 'Guindaste Portuário Completo';
+  if (/crane_lod/i.test(lower)) return 'Guindaste Gigante Completo';
   if (/storagetower/i.test(lower)) return 'Silo / Torre Armazenamento';
   if (/l_oil_tank/i.test(lower)) return 'Tanque de Óleo Cilíndrico';
   if (/fuel_container/i.test(lower)) return 'Tanque de Combustível';
-  if (/cargo_container|container_big/i.test(lower)) return 'Container de Carga';
+  if (/cargo_container_v1_ld\d*door/i.test(lower)) return 'Peça: Porta de Container';
+  if (/cargo_container|container_big/i.test(lower)) return 'Container de Carga Completo';
+  if (/l_concrete_fence_v2_gate/i.test(lower)) return 'Portão Industrial Concreto';
+  if (/l_concrete_fence|l_uniconcrete_wall/i.test(lower)) return 'Muro / Cerca de Concreto';
   if (/road_block/i.test(lower)) return 'Barreira / Bloqueio de Estrada';
   if (/barrierconcrete/i.test(lower)) return 'Barreira de Concreto';
-  if (/^floor\./i.test(lower)) return 'Piso / Laje Concreto GLB';
-  if (/^ground\./i.test(lower)) return 'Base / Piso Estrutural';
-  if (/^pool/i.test(lower)) return 'Piscina';
-  if (/^plane_a/i.test(lower)) return 'Avião Caído A';
-  if (/^plane_b/i.test(lower)) return 'Avião Caído B';
-  if (/electric_tower/i.test(lower)) return 'Torre de Energia';
-  if (/pipe_gas/i.test(lower)) return 'Tubulação Industrial';
+  if (/wooden_pier|stone bridge/i.test(lower)) return 'Ponte / Píer Completo';
+  if (/^floor\./i.test(lower)) return 'Peça: Laje / Piso GLB';
+  if (/^ground\./i.test(lower)) return 'Peça: Base Estrutural';
+  if (/^wall\./i.test(lower)) return 'Peça: Parede Estrutural';
+  if (/^roof\./i.test(lower)) return 'Peça: Telhado Estrutural';
+  if (/^pool/i.test(lower)) return 'Peça: Piscina';
+  if (/^plane_a/i.test(lower)) return 'Avião Caído A Completo';
+  if (/^plane_b/i.test(lower)) return 'Avião Caído B Completo';
+  if (/electric_tower/i.test(lower)) return 'Torre de Energia Completa';
+  if (/pipe_gas|l_concretetube/i.test(lower)) return 'Tubulação Industrial';
   if (/rock_big/i.test(lower)) return 'Rocha Grande';
 
   const cleaned = rawName
@@ -448,37 +467,7 @@ function createPrimitiveDefs(): EditorAssetDef[] {
   const matCrate = new THREE.MeshLambertMaterial({ map: crateTex, color: 0x9bb580 });
   const matSteel = new THREE.MeshLambertMaterial({ color: 0x475569 });
 
-  // Custom Wedge Ramp geometry
-  const makeRampGeometry = (w = 4, h = 2.5, d = 6): THREE.BufferGeometry => {
-    const hw = w * 0.5;
-    const hd = d * 0.5;
-    const positions = new Float32Array([
-      // Bottom quad
-      -hw, 0, -hd, hw, 0, -hd, hw, 0, hd,
-      -hw, 0, -hd, hw, 0, hd, -hw, 0, hd,
-      // Back wall (-Z)
-      -hw, 0, -hd, -hw, h, -hd, hw, h, -hd,
-      -hw, 0, -hd, hw, h, -hd, hw, 0, -hd,
-      // Sloped top
-      -hw, h, -hd, -hw, 0, hd, hw, 0, hd,
-      -hw, h, -hd, hw, 0, hd, hw, h, -hd,
-      // Left tri
-      -hw, 0, -hd, -hw, 0, hd, -hw, h, -hd,
-      // Right tri
-      hw, 0, -hd, hw, h, -hd, hw, 0, hd,
-    ]);
-    const uvs = new Float32Array((positions.length / 3) * 2);
-    for (let i = 0; i < positions.length / 3; i++) {
-      uvs[i * 2] = (positions[i * 3] + hw) / w;
-      uvs[i * 2 + 1] = (positions[i * 3 + 2] + hd) / d;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geo.computeVertexNormals();
-    return geo;
-  };
-  const rampGeo = makeRampGeometry(4, 2.5, 6);
+  const rampGeo = makeWedgeRampGeometry(4, 2.5, 6);
 
   return [
     {
@@ -589,6 +578,343 @@ function createPrimitiveDefs(): EditorAssetDef[] {
   ];
 }
 
+function makeWedgeRampGeometry(w = 4, h = 2.5, d = 6): THREE.BufferGeometry {
+  const hw = w * 0.5;
+  const hd = d * 0.5;
+  const positions = new Float32Array([
+    -hw, 0, -hd, hw, 0, -hd, hw, 0, hd,
+    -hw, 0, -hd, hw, 0, hd, -hw, 0, hd,
+    -hw, 0, -hd, -hw, h, -hd, hw, h, -hd,
+    -hw, 0, -hd, hw, h, -hd, hw, 0, -hd,
+    -hw, h, -hd, -hw, 0, hd, hw, 0, hd,
+    -hw, h, -hd, hw, 0, hd, hw, h, -hd,
+    -hw, 0, -hd, -hw, 0, hd, -hw, h, -hd,
+    hw, 0, -hd, hw, h, -hd, hw, 0, hd,
+  ]);
+  const uvs = new Float32Array((positions.length / 3) * 2);
+  for (let i = 0; i < positions.length / 3; i++) {
+    uvs[i * 2] = (positions[i * 3] + hw) / w;
+    uvs[i * 2 + 1] = (positions[i * 3 + 2] + hd) / d;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createReadyPlatformDefs(): EditorAssetDef[] {
+  const concreteTex = makeCanvasTexture((ctx, w, h) => {
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 650; i++) {
+      const x = (i * 73) % w;
+      const y = (i * 139) % h;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.1)';
+      ctx.fillRect(x, y, 4, 4);
+    }
+    ctx.strokeStyle = 'rgba(30,41,59,0.35)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, w - 4, h - 4);
+  });
+
+  const hazardTex = makeCanvasTexture((ctx, w, h) => {
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#eab308';
+    for (let x = -w; x < w * 2; x += 32) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x + 16, 0);
+      ctx.lineTo(x - 16, h);
+      ctx.lineTo(x - 32, h);
+      ctx.closePath();
+      ctx.fill();
+    }
+  });
+
+  const helipadTex = makeCanvasTexture((ctx, w, h) => {
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, w * 0.36, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(w * 0.34, h * 0.28, w * 0.08, h * 0.44);
+    ctx.fillRect(w * 0.58, h * 0.28, w * 0.08, h * 0.44);
+    ctx.fillRect(w * 0.34, h * 0.46, w * 0.32, h * 0.08);
+  });
+
+  const matDeck = new THREE.MeshLambertMaterial({ map: concreteTex, color: 0xcbd5e1 });
+  const matDarkWall = new THREE.MeshLambertMaterial({ color: 0x334155 });
+  const matSteel = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+  const matHazard = new THREE.MeshLambertMaterial({ map: hazardTex });
+  const matHelipad = new THREE.MeshLambertMaterial({ map: helipadTex });
+  const matCrate = new THREE.MeshLambertMaterial({ color: 0x4d6b3c });
+  const matRoof = new THREE.MeshLambertMaterial({ color: 0x64748b });
+
+  const addRailingStrip = (g: THREE.Group, x: number, y: number, z: number, lenX: number, lenZ: number) => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(lenX, 0.12, lenZ), matSteel);
+    rail.position.set(x, y + 0.95, z);
+    const mid = new THREE.Mesh(new THREE.BoxGeometry(lenX, 0.08, lenZ), matSteel);
+    mid.position.set(x, y + 0.5, z);
+    g.add(rail, mid);
+  };
+
+  return [
+    {
+      id: 'plat:tactical_ramp_deck',
+      label: 'Plataforma Tática 12×12m c/ Rampa e Muretas',
+      category: 'platforms',
+      size: { w: 12, h: 3.7, d: 17 },
+      createInstance: () => {
+        const g = new THREE.Group();
+        const deckH = 2.4;
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(12, deckH, 12), matDeck);
+        deck.position.set(0, deckH * 0.5, -2.5);
+        g.add(deck);
+
+        // Ramp on +Z front center
+        const ramp = new THREE.Mesh(makeWedgeRampGeometry(4.4, deckH, 5.2), matHazard);
+        ramp.position.set(0, 0, 6.1);
+        g.add(ramp);
+
+        // Front partial cover left & right of ramp + back cover wall
+        const frontL = new THREE.Mesh(new THREE.BoxGeometry(3.5, 1.15, 0.45), matDarkWall);
+        frontL.position.set(-4.1, deckH + 0.575, 3.25);
+        const frontR = frontL.clone();
+        frontR.position.x = 4.1;
+        const backWall = new THREE.Mesh(new THREE.BoxGeometry(11.6, 1.2, 0.45), matDarkWall);
+        backWall.position.set(0, deckH + 0.6, -8.25);
+        const sideL = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.1, 11.4), matDarkWall);
+        sideL.position.set(-5.75, deckH + 0.55, -2.5);
+        const sideR = sideL.clone();
+        sideR.position.x = 5.75;
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.4, 1.7), matCrate);
+        crate.position.set(-2.6, deckH + 0.7, -4.6);
+        g.add(frontL, frontR, backWall, sideL, sideR, crate);
+        return g;
+      },
+    },
+    {
+      id: 'plat:elevated_shed_stairs',
+      label: 'Plataforma Coberta c/ Escada e Guardas (10×10m)',
+      category: 'platforms',
+      size: { w: 10.2, h: 6.4, d: 14.5 },
+      createInstance: () => {
+        const g = new THREE.Group();
+        const deckY = 3.0;
+        const slab = new THREE.Mesh(new THREE.BoxGeometry(10, 0.4, 10), matDeck);
+        slab.position.set(0, deckY - 0.2, -2);
+        g.add(slab);
+
+        // 4 sturdy columns
+        [
+          [-4.5, -6.5],
+          [4.5, -6.5],
+          [-4.5, 2.5],
+          [4.5, 2.5],
+        ].forEach(([px, pz]) => {
+          const col = new THREE.Mesh(new THREE.BoxGeometry(0.55, deckY - 0.2, 0.55), matSteel);
+          col.position.set(px, (deckY - 0.2) * 0.5, pz);
+          const roofPillar = new THREE.Mesh(new THREE.BoxGeometry(0.38, 3.2, 0.38), matSteel);
+          roofPillar.position.set(px, deckY + 1.6, pz);
+          g.add(col, roofPillar);
+        });
+
+        // Canopy Roof
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.3, 10.6), matRoof);
+        roof.position.set(0, deckY + 3.25, -2);
+        g.add(roof);
+
+        // Guard rails leaving stair entry open
+        addRailingStrip(g, 0, deckY, -6.85, 9.6, 0.14);
+        addRailingStrip(g, -4.85, deckY, -2, 0.14, 9.6);
+        addRailingStrip(g, 4.85, deckY, -2, 0.14, 9.6);
+        addRailingStrip(g, -3.2, deckY, 2.85, 3.2, 0.14);
+        addRailingStrip(g, 3.2, deckY, 2.85, 3.2, 0.14);
+
+        // Modular stairs leading up from +Z
+        const steps = 10;
+        const stepH = deckY / steps;
+        const stepD = 4.6 / steps;
+        for (let i = 0; i < steps; i++) {
+          const st = new THREE.Mesh(
+            new THREE.BoxGeometry(3.2, stepH * (i + 1), stepD),
+            matDeck,
+          );
+          st.position.set(0, (stepH * (i + 1)) * 0.5, 7.2 - stepD * (i + 0.5));
+          g.add(st);
+        }
+        return g;
+      },
+    },
+    {
+      id: 'plat:bridge_complete',
+      label: 'Ponte / Passarela Armada 20m c/ Rampas',
+      category: 'platforms',
+      size: { w: 4.8, h: 3.4, d: 21.6 },
+      createInstance: () => {
+        const g = new THREE.Group();
+        const deckY = 2.4;
+        const span = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.42, 11.6), matDeck);
+        span.position.set(0, deckY - 0.21, 0);
+        g.add(span);
+
+        const rampFront = new THREE.Mesh(makeWedgeRampGeometry(4.4, deckY, 5.0), matHazard);
+        rampFront.position.set(0, 0, 8.3);
+        const rampBack = new THREE.Mesh(makeWedgeRampGeometry(4.4, deckY, 5.0), matHazard);
+        rampBack.rotation.y = Math.PI;
+        rampBack.position.set(0, 0, -8.3);
+        g.add(rampFront, rampBack);
+
+        // Pillars
+        [-4.8, 4.8].forEach((pz) => {
+          [-1.9, 1.9].forEach((px) => {
+            const p = new THREE.Mesh(new THREE.BoxGeometry(0.45, deckY - 0.2, 0.45), matSteel);
+            p.position.set(px, (deckY - 0.2) * 0.5, pz);
+            g.add(p);
+          });
+        });
+
+        addRailingStrip(g, -2.2, deckY, 0, 0.14, 11.4);
+        addRailingStrip(g, 2.2, deckY, 0, 0.14, 11.4);
+        return g;
+      },
+    },
+    {
+      id: 'plat:mega_compound_base',
+      label: 'Base / Plataforma Gigante 24×24m c/ 2 Rampas',
+      category: 'platforms',
+      size: { w: 24, h: 4.2, d: 30 },
+      createInstance: () => {
+        const g = new THREE.Group();
+        const deckH = 2.2;
+        const base = new THREE.Mesh(new THREE.BoxGeometry(24, deckH, 24), matDeck);
+        base.position.set(0, deckH * 0.5, 0);
+        g.add(base);
+
+        // Front & Back wide ramps
+        const rampF = new THREE.Mesh(makeWedgeRampGeometry(5.5, deckH, 5.5), matHazard);
+        rampF.position.set(0, 0, 14.7);
+        const rampB = new THREE.Mesh(makeWedgeRampGeometry(5.5, deckH, 5.5), matHazard);
+        rampB.rotation.y = Math.PI;
+        rampB.position.set(0, 0, -14.7);
+        g.add(rampF, rampB);
+
+        // Corner L-shaped tactical parapets
+        [
+          [-1, -1],
+          [1, -1],
+          [-1, 1],
+          [1, 1],
+        ].forEach(([sx, sz]) => {
+          const w1 = new THREE.Mesh(new THREE.BoxGeometry(7.5, 1.25, 0.5), matDarkWall);
+          w1.position.set(sx * 8.0, deckH + 0.625, sz * 11.75);
+          const w2 = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.25, 8.5), matDarkWall);
+          w2.position.set(sx * 11.75, deckH + 0.625, sz * 7.5);
+          g.add(w1, w2);
+        });
+
+        // Inner tactical cover crates
+        [
+          [-5.2, -4.5],
+          [5.2, 4.5],
+        ].forEach(([cx, cz]) => {
+          const c = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.6, 2.2), matCrate);
+          c.position.set(cx, deckH + 0.8, cz);
+          g.add(c);
+        });
+        return g;
+      },
+    },
+    {
+      id: 'plat:sniper_watch_deck',
+      label: 'Torre / Plataforma Observatório 2 Andares',
+      category: 'platforms',
+      size: { w: 7.6, h: 7.4, d: 11.2 },
+      createInstance: () => {
+        const g = new THREE.Group();
+        const y1 = 2.8;
+        const y2 = 5.6;
+
+        const floor1 = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.35, 7.2), matDeck);
+        floor1.position.set(0, y1 - 0.175, -1.5);
+        const floor2 = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.35, 5.4), matDeck);
+        floor2.position.set(0, y2 - 0.175, -2.0);
+        g.add(floor1, floor2);
+
+        // Main steel pillars
+        [
+          [-3.2, -4.7],
+          [3.2, -4.7],
+          [-3.2, 1.7],
+          [3.2, 1.7],
+        ].forEach(([px, pz]) => {
+          const p = new THREE.Mesh(new THREE.BoxGeometry(0.4, y1, 0.4), matSteel);
+          p.position.set(px, y1 * 0.5, pz);
+          g.add(p);
+        });
+        [
+          [-2.4, -4.4],
+          [2.4, -4.4],
+          [-2.4, 0.4],
+          [2.4, 0.4],
+        ].forEach(([px, pz]) => {
+          const p = new THREE.Mesh(new THREE.BoxGeometry(0.35, y2 - y1, 0.35), matSteel);
+          p.position.set(px, y1 + (y2 - y1) * 0.5, pz);
+          g.add(p);
+        });
+
+        // Parapets on 2nd deck
+        const pBack = new THREE.Mesh(new THREE.BoxGeometry(5.4, 1.05, 0.3), matDarkWall);
+        pBack.position.set(0, y2 + 0.525, -4.55);
+        const pL = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.05, 5.2), matDarkWall);
+        pL.position.set(-2.55, y2 + 0.525, -2.0);
+        const pR = pL.clone();
+        pR.position.x = 2.55;
+        g.add(pBack, pL, pR);
+
+        // Ramp to 1st deck + ramp to 2nd deck
+        const ramp1 = new THREE.Mesh(makeWedgeRampGeometry(2.8, y1, 4.2), matHazard);
+        ramp1.position.set(0, 0, 4.1);
+        const ramp2 = new THREE.Mesh(makeWedgeRampGeometry(2.0, y2 - y1, 3.4), matHazard);
+        ramp2.position.set(0, y1, 0.9);
+        g.add(ramp1, ramp2);
+        return g;
+      },
+    },
+    {
+      id: 'plat:dock_helipad',
+      label: 'Heliponto / Plataforma Industrial 16×16m',
+      category: 'platforms',
+      size: { w: 16, h: 2.2, d: 20 },
+      createInstance: () => {
+        const g = new THREE.Group();
+        const deckH = 1.6;
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(16, deckH, 16), matHelipad);
+        pad.position.set(0, deckH * 0.5, -1);
+        const ramp = new THREE.Mesh(makeWedgeRampGeometry(5.2, deckH, 4.2), matHazard);
+        ramp.position.set(0, 0, 9.1);
+        g.add(pad, ramp);
+        [
+          [-7.6, -8.6],
+          [7.6, -8.6],
+          [-7.6, 6.6],
+          [7.6, 6.6],
+        ].forEach(([bx, bz]) => {
+          const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.85, 10), matHazard);
+          bollard.position.set(bx, deckH + 0.425, bz);
+          g.add(bollard);
+        });
+        return g;
+      },
+    },
+  ];
+}
+
 function buildCompositeLandmarksFromRaw(
   extAssets: ExternalWorldAssets | null,
 ): EditorAssetDef[] {
@@ -596,7 +922,6 @@ function buildCompositeLandmarksFromRaw(
   const sources = [extAssets.rawBermuda, extAssets.rawHangar].filter(
     (g): g is THREE.Group => Boolean(g),
   );
-  if (sources.length === 0) return [];
 
   interface MeshEntry {
     source: THREE.Group;
@@ -669,10 +994,10 @@ function buildCompositeLandmarksFromRaw(
 
   const composites: EditorAssetDef[] = [];
 
-  // 1. Mega Galpão Factory com Claraboias Quadradas no Teto + Plataformas & Escadas Internas
+  // 1. Mega Galpão Factory com Claraboias Quadradas no Teto + Base + Plataformas & Escadas Internas
   const factoryRoof = entries.find((e) => /Building_LOD0_metal_04_D\.027/i.test(e.mesh.name));
   if (factoryRoof) {
-    const padBox = factoryRoof.box.clone().expandByVector(new THREE.Vector3(3.5, 6.0, 3.5));
+    const padBox = factoryRoof.box.clone().expandByVector(new THREE.Vector3(4.0, 6.0, 4.0));
     const parts = entries
       .filter((e) => {
         if (e.source !== factoryRoof.source) return false;
@@ -698,7 +1023,92 @@ function buildCompositeLandmarksFromRaw(
     if (def) composites.push(def);
   }
 
-  // 2. Plataforma de Tanques Completa (3 partes combinadas)
+  // 2. Sistema Completo de Plataforma Industrial Metálica (Passarela + Deque + Escadas + Pilares)
+  const metalPlatAnchor = entries.find((e) => /L_Inside_Metal_LongPlat_B\.001/i.test(e.mesh.name));
+  if (metalPlatAnchor) {
+    const sysBox = metalPlatAnchor.box.clone().expandByVector(new THREE.Vector3(24.0, 10.0, 45.0));
+    const sysParts = entries
+      .filter(
+        (e) =>
+          e.source === metalPlatAnchor.source &&
+          /L_Inside_Metal_(LongPlat|Stairs|Pillar)/i.test(e.mesh.name) &&
+          sysBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const sysDef = makeCompositeFromMeshes(
+      'comp:metal_platform_system',
+      'Plataforma Industrial Completa (Passarela + Deque + Escada)',
+      'platforms',
+      sysParts,
+      false,
+    );
+    if (sysDef) composites.push(sysDef);
+
+    // 2b. Plataforma Quadrada 9x9m Completa (Piso + Grade + Pilares)
+    const sqBox = metalPlatAnchor.box.clone().expandByVector(new THREE.Vector3(1.5, 5.0, 1.5));
+    const sqParts = entries
+      .filter(
+        (e) =>
+          e.source === metalPlatAnchor.source &&
+          /L_Inside_Metal_(LongPlat_B|Pillar)/i.test(e.mesh.name) &&
+          sqBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const sqDef = makeCompositeFromMeshes(
+      'comp:plat_quadrada_metal_completa',
+      'Plataforma Metal 9×9m Completa c/ Pilares',
+      'platforms',
+      sqParts,
+      false,
+    );
+    if (sqDef) composites.push(sqDef);
+  }
+
+  // 2c. Passarela Metálica Completa c/ Corrimão (LongPlat_A metal_02 + metal_03)
+  const walkwayAnchor = entries.find((e) => /L_Inside_Metal_LongPlat_A\.001/i.test(e.mesh.name));
+  if (walkwayAnchor) {
+    const wBox = walkwayAnchor.box.clone().expandByVector(new THREE.Vector3(0.8, 1.5, 0.8));
+    const wParts = entries
+      .filter(
+        (e) =>
+          e.source === walkwayAnchor.source &&
+          /L_Inside_Metal_LongPlat_A/i.test(e.mesh.name) &&
+          wBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const wDef = makeCompositeFromMeshes(
+      'comp:passarela_metal_completa',
+      'Passarela Metal 13m Completa c/ Corrimão',
+      'platforms',
+      wParts,
+      false,
+    );
+    if (wDef) composites.push(wDef);
+  }
+
+  // 2d. Escada Metálica Industrial Completa (Stairs_A metal_02 + metal_03)
+  const stairsAnchor = entries.find((e) => /L_Inside_Metal_Stairs_A\.001/i.test(e.mesh.name));
+  if (stairsAnchor) {
+    const stBox = stairsAnchor.box.clone().expandByVector(new THREE.Vector3(0.8, 1.5, 0.8));
+    const stParts = entries
+      .filter(
+        (e) =>
+          e.source === stairsAnchor.source &&
+          /L_Inside_Metal_Stairs_A/i.test(e.mesh.name) &&
+          stBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const stDef = makeCompositeFromMeshes(
+      'comp:escada_metal_completa',
+      'Escada Metal Industrial Completa c/ Corrimão',
+      'platforms',
+      stParts,
+      false,
+    );
+    if (stDef) composites.push(stDef);
+  }
+
+  // 3. Plataforma de Tanques Completa (3 partes combinadas)
   const tankPlatMain = entries.find((e) => /tankplatform_lod0\.001/i.test(e.mesh.name));
   if (tankPlatMain) {
     const padBox = tankPlatMain.box.clone().expandByVector(new THREE.Vector3(4.0, 4.0, 4.0));
@@ -715,7 +1125,66 @@ function buildCompositeLandmarksFromRaw(
     if (def) composites.push(def);
   }
 
-  // 3. Piscina Completa (estrutura + piso)
+  // 4. Plataforma Dupla Concreto Factory (Gigante)
+  const cementGround = entries.find((e) => /L_DTS_CementFactory_ground_01\.002/i.test(e.mesh.name));
+  if (cementGround) {
+    const padBox = cementGround.box.clone().expandByVector(new THREE.Vector3(18.0, 6.0, 18.0));
+    const parts = entries
+      .filter(
+        (e) =>
+          /L_DTS_CementFactory_ground/i.test(e.mesh.name) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:cement_plat_factory',
+      'Plataforma Dupla Concreto Factory (Gigante)',
+      'platforms',
+      parts,
+      false,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 5. Galpão / Plataforma Shipyard Completo (Mesh Object + 1 + 2)
+  const meshShedAnchor = entries.find((e) => /^Mesh Object_con03_d_0/i.test(e.mesh.name));
+  if (meshShedAnchor) {
+    const padBox = meshShedAnchor.box.clone().expandByVector(new THREE.Vector3(2.5, 4.5, 2.5));
+    const parts = entries
+      .filter((e) => /^Mesh Object/i.test(e.mesh.name) && padBox.intersectsBox(e.box))
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:shipyard_open_shed',
+      'Galpão / Plataforma Shipyard Completo',
+      'enterable',
+      parts,
+      true,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 6. Posto de Gasolina Completo (Cobertura + Loja + Bombas)
+  const petrolAnchor = entries.find((e) => /Petrol_Station_LOD0\.005/i.test(e.mesh.name));
+  if (petrolAnchor) {
+    const padBox = petrolAnchor.box.clone().expandByVector(new THREE.Vector3(9.0, 5.0, 9.0));
+    const parts = entries
+      .filter(
+        (e) =>
+          /Petrol_Station|Petrol_Props|Gas_Station/i.test(e.mesh.name) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:petrol_station_completa',
+      'Posto de Gasolina Completo (Cobertura + Loja + Bombas)',
+      'enterable',
+      parts,
+      true,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 7. Piscina Completa (estrutura + piso)
   const poolWall = entries.find((e) => /^pool_lod1_con03/i.test(e.mesh.name));
   if (poolWall) {
     const padBox = poolWall.box.clone().expandByVector(new THREE.Vector3(2.0, 2.0, 2.0));
@@ -732,7 +1201,7 @@ function buildCompositeLandmarksFromRaw(
     if (def) composites.push(def);
   }
 
-  // 4. Torre de Controle + Plataforma Aeroporto
+  // 8. Torre de Controle + Plataforma Aeroporto
   const airportTower = entries.find((e) => /Airport Buliding_a_LOD0/i.test(e.mesh.name));
   if (airportTower) {
     const padBox = airportTower.box.clone().expandByVector(new THREE.Vector3(12.0, 8.0, 12.0));
@@ -752,6 +1221,156 @@ function buildCompositeLandmarksFromRaw(
       false,
     );
     if (def) composites.push(def);
+  }
+
+  // 9. Usina / Chaminé Gigante + Plataforma Industrial
+  const powerPlant = entries.find((e) => /Power_Plant_A_LOD0/i.test(e.mesh.name));
+  if (powerPlant) {
+    const padBox = powerPlant.box.clone().expandByVector(new THREE.Vector3(12.0, 6.0, 12.0));
+    const parts = entries
+      .filter(
+        (e) =>
+          /Power_Plant_A|L_ConcreteTube|tankplatform/i.test(e.mesh.name) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:power_plant_completa',
+      'Usina / Chaminé Gigante + Plataforma',
+      'structures',
+      parts,
+      false,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 10. Containers Abertos Completos c/ Portas
+  const openCont1 = entries.find((e) => /L_Cargo_container_v1_LD1open/i.test(e.mesh.name));
+  if (openCont1) {
+    const padBox = openCont1.box.clone().expandByVector(new THREE.Vector3(2.2, 2.0, 2.2));
+    const parts = entries
+      .filter(
+        (e) =>
+          /L_Cargo_container_v1_LD1(open|door)/i.test(e.mesh.name) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:container_aberto_1',
+      'Container Aberto Completo c/ Portas (Verde)',
+      'enterable',
+      parts,
+      true,
+    );
+    if (def) composites.push(def);
+  }
+
+  const openCont2 = entries.find((e) => /Cargo_container_v1_LD2open/i.test(e.mesh.name));
+  if (openCont2) {
+    const padBox = openCont2.box.clone().expandByVector(new THREE.Vector3(2.2, 2.0, 2.2));
+    const parts = entries
+      .filter(
+        (e) =>
+          /Cargo_container_v1_LD2(open|door)/i.test(e.mesh.name) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:container_aberto_2',
+      'Container Aberto Completo c/ Portas (Azul)',
+      'enterable',
+      parts,
+      true,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 11. Portão Industrial c/ Colunas e Muros
+  const gateAnchor = entries.find((e) => /L_Concrete_fence_v2_Gate/i.test(e.mesh.name));
+  if (gateAnchor) {
+    const padBox = gateAnchor.box.clone().expandByVector(new THREE.Vector3(8.0, 3.0, 8.0));
+    const parts = entries
+      .filter(
+        (e) =>
+          /L_Concrete_fence_(v2_Gate|v2_S|v1_column)/i.test(e.mesh.name) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:fence_gate_completa',
+      'Portão Industrial Concreto c/ Muros',
+      'structures',
+      parts,
+      false,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 12. Cabana Winterlands Completa (Lobby)
+  if (extAssets.lobbyTemplate) {
+    extAssets.lobbyTemplate.updateMatrixWorld(true);
+    const cabinMeshes: THREE.Mesh[] = [];
+    extAssets.lobbyTemplate.traverse((n) => {
+      if ((n as THREE.Mesh).isMesh && n.visible && !(n as THREE.InstancedMesh).isInstancedMesh) {
+        cabinMeshes.push(n as THREE.Mesh);
+      }
+    });
+    const def = makeCompositeFromMeshes(
+      'comp:lobby_cabin_completa',
+      'Cabana Winterlands Completa (Lobby)',
+      'enterable',
+      cabinMeshes,
+      true,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 13. Galpões Arena Gladiadores (Centro Jogável — sem concha externa de 1600m)
+  if (extAssets.gladiadoresTemplate) {
+    extAssets.gladiadoresTemplate.updateMatrixWorld(true);
+    const centerBounds = new THREE.Box3(
+      new THREE.Vector3(-48, -5, -48),
+      new THREE.Vector3(48, 32, 48),
+    );
+    const gladMeshes: THREE.Mesh[] = [];
+    const tmpBox = new THREE.Box3();
+    const tmpSz = new THREE.Vector3();
+    let singleBayMesh: THREE.Mesh | null = null;
+    extAssets.gladiadoresTemplate.traverse((n) => {
+      if (!(n as THREE.Mesh).isMesh || !n.visible || (n as THREE.InstancedMesh).isInstancedMesh) return;
+      const m = n as THREE.Mesh;
+      if (!m.geometry) return;
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      if (!m.geometry.boundingBox) return;
+      tmpBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+      tmpBox.getSize(tmpSz);
+      // Skip oversized outer border/sky strips (540m - 1600m)
+      if (Math.max(tmpSz.x, tmpSz.z) > 95) return;
+      if (!singleBayMesh && tmpSz.x > 20 && tmpSz.z > 20 && tmpSz.y > 8) {
+        singleBayMesh = m;
+      }
+      if (centerBounds.intersectsBox(tmpBox)) {
+        gladMeshes.push(m);
+      }
+    });
+    const arenaDef = makeCompositeFromMeshes(
+      'comp:gladiadores_arena_bay',
+      'Arena Gladiadores Completa (Ilha Central)',
+      'structures',
+      gladMeshes,
+      true,
+    );
+    if (arenaDef) composites.push(arenaDef);
+    if (singleBayMesh) {
+      const bayDef = makeCompositeFromMeshes(
+        'comp:gladiadores_nave',
+        'Galpão Nave Gladiadores',
+        'enterable',
+        [singleBayMesh],
+        true,
+      );
+      if (bayDef) composites.push(bayDef);
+    }
   }
 
   return composites;
@@ -854,9 +1473,11 @@ export function buildMapEditorCatalog(
 ): EditorAssetDef[] {
   const catalog: EditorAssetDef[] = [];
 
-  // 1. All 31 real Enterable Buildings (Prototypes) + Composite Mega Landmarks (Factory Skylight Warehouse, etc.)
+  // 1. Complete Composite Landmarks & Pre-Assembled Modular Platforms (no piece-by-piece assembly needed)
   catalog.push(...buildCompositeLandmarksFromRaw(extAssets));
+  catalog.push(...createReadyPlatformDefs());
 
+  // 2. All 31 real Complete Enterable Buildings (Prototypes)
   if (extAssets?.buildingPrototypes) {
     extAssets.buildingPrototypes.forEach((proto: BuildingPrototype) => {
       catalog.push({
@@ -880,13 +1501,13 @@ export function buildMapEditorCatalog(
     });
   }
 
-  // 2. Interactive Props
+  // 3. Interactive Props
   catalog.push(...createInteractiveDefs(glooAssets));
 
-  // 3. Modular Construction Primitives
+  // 4. Modular Construction Primitives
   catalog.push(...createPrimitiveDefs());
 
-  // 4. ALL Unique Structures, Platforms, Props & Nature extracted directly from loaded GLBs
+  // 5. Standalone Structures, Platforms, Props, Nature & Individual Parts extracted from GLBs
   const seenNames = new Set<string>();
   if (extAssets) {
     extractTemplatesFromRawGroup(extAssets.rawBermuda, 'bermuda', seenNames, catalog, 450);

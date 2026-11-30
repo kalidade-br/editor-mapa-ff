@@ -279,6 +279,8 @@ export class MapEditorController {
   private autosaveTimer = 0;
   private placedUidSeq = 1;
   private promotedUidSeq = 1;
+  private collisionDirty = false;
+  private collisionRebuildTimer: number | null = null;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -331,6 +333,8 @@ export class MapEditorController {
             after,
           });
           this.markModifiedIfBuiltin(this.selectedObj);
+          this.world.rebuildBermudaCollisionAndMinimap();
+          this.collisionDirty = false;
         }
         this.dragStartTransform = null;
         this.refreshSelectionBox();
@@ -401,12 +405,30 @@ export class MapEditorController {
       window.clearTimeout(this.autosaveDebounceTimer);
       this.autosaveDebounceTimer = null;
     }
+    if (this.collisionRebuildTimer !== null) {
+      window.clearTimeout(this.collisionRebuildTimer);
+      this.collisionRebuildTimer = null;
+    }
     this.orbit.dispose();
     this.gizmo.dispose();
     this.thumbRenderer.dispose();
     if (this.statusTimeout !== null) {
       window.clearTimeout(this.statusTimeout);
     }
+  }
+
+  private scheduleCollisionRebuild(): void {
+    this.collisionDirty = true;
+    if (this.collisionRebuildTimer !== null) {
+      window.clearTimeout(this.collisionRebuildTimer);
+    }
+    this.collisionRebuildTimer = window.setTimeout(() => {
+      this.collisionRebuildTimer = null;
+      if (this.collisionDirty) {
+        this.collisionDirty = false;
+        this.world.rebuildBermudaCollisionAndMinimap();
+      }
+    }, 240);
   }
 
   public ensureCatalog(): EditorAssetDef[] {
@@ -518,6 +540,10 @@ export class MapEditorController {
         this.refreshSelectionBox();
       }
     } else {
+      if (this.collisionDirty) {
+        this.collisionDirty = false;
+        this.world.rebuildBermudaCollisionAndMinimap();
+      }
       this.cancelPlacement();
       this.gizmo.detach();
       this.gizmoHelper.visible = false;
@@ -950,6 +976,7 @@ export class MapEditorController {
     if (!transformsEqual(before, after)) {
       this.pushUndo({ type: 'transform', target: this.selectedObj, before, after });
       this.markModifiedIfBuiltin(this.selectedObj);
+      this.scheduleCollisionRebuild();
     }
     this.refreshSelectionBox();
     this.onUpdate();
@@ -968,6 +995,7 @@ export class MapEditorController {
     if (!transformsEqual(before, after)) {
       this.pushUndo({ type: 'transform', target: this.selectedObj, before, after });
       this.markModifiedIfBuiltin(this.selectedObj);
+      this.scheduleCollisionRebuild();
     }
     this.refreshSelectionBox();
     this.onUpdate();
@@ -986,6 +1014,7 @@ export class MapEditorController {
     if (!transformsEqual(before, after)) {
       this.pushUndo({ type: 'transform', target: this.selectedObj, before, after });
       this.markModifiedIfBuiltin(this.selectedObj);
+      this.scheduleCollisionRebuild();
     }
     this.refreshSelectionBox();
     this.onUpdate();
@@ -999,17 +1028,50 @@ export class MapEditorController {
     if (box.isEmpty()) return;
     const center = new THREE.Vector3();
     box.getCenter(center);
-    const groundY = this.world.groundHeightAt(center.x, center.z);
-    const deltaY = groundY - box.min.y;
+
+    let supportY = this.world.groundHeightAt(center.x, center.z);
+    // Also detect any placed platform / surface directly beneath the object
+    const downRay = new THREE.Raycaster(
+      new THREE.Vector3(center.x, box.min.y + 0.85, center.z),
+      new THREE.Vector3(0, -1, 0),
+      0.01,
+      400,
+    );
+    const roots: THREE.Object3D[] = [this.world.editorPlacedGroup];
+    const bermudaRoot = this.world.getBermudaModelRoot();
+    if (bermudaRoot) roots.push(bermudaRoot);
+    const hits = downRay.intersectObjects(roots, true);
+    for (let i = 0; i < hits.length; i++) {
+      const hObj = hits[i].object;
+      if (!isEffectivelyVisible(hObj)) continue;
+      let isSelf = false;
+      let p: THREE.Object3D | null = hObj;
+      while (p) {
+        if (p === this.selectedObj) {
+          isSelf = true;
+          break;
+        }
+        p = p.parent;
+      }
+      if (isSelf) continue;
+      if (hits[i].point.y > supportY) {
+        supportY = hits[i].point.y;
+      }
+      break;
+    }
+
+    const deltaY = supportY - box.min.y;
     this.selectedObj.position.y += deltaY;
     this.selectedObj.updateMatrixWorld(true);
     const after = captureTransform(this.selectedObj);
     if (!transformsEqual(before, after)) {
       this.pushUndo({ type: 'transform', target: this.selectedObj, before, after });
       this.markModifiedIfBuiltin(this.selectedObj);
+      this.world.rebuildBermudaCollisionAndMinimap();
+      this.collisionDirty = false;
     }
     this.refreshSelectionBox();
-    this.setStatus('Objeto apoiado no nível do terreno.');
+    this.setStatus('Objeto apoiado na superfície / terreno.');
   }
 
   public duplicateSelected(): void {
@@ -1349,12 +1411,18 @@ export class MapEditorController {
     this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.world.camera);
 
+    const targets: THREE.Object3D[] = [];
+    if (this.brushMode === 'none') {
+      targets.push(this.world.editorPlacedGroup);
+    }
     const bermudaRoot = this.world.getBermudaModelRoot();
-    if (bermudaRoot) {
-      const hits = this.raycaster.intersectObject(bermudaRoot, true);
+    if (bermudaRoot) targets.push(bermudaRoot);
+
+    if (targets.length > 0) {
+      const hits = this.raycaster.intersectObjects(targets, true);
       for (let i = 0; i < hits.length; i++) {
         const obj = hits[i].object;
-        if (!obj.visible || obj.userData?.editorGhost || obj.userData?.editorHelper) continue;
+        if (!isEffectivelyVisible(obj)) continue;
         if (this.brushMode !== 'none' && !TERRAIN_EDIT_RE.test(obj.name)) continue;
         return hits[i].point.clone();
       }
