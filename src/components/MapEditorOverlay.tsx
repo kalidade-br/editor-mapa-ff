@@ -58,12 +58,20 @@ const ALL_CATEGORIES: Array<'all' | EditorAssetCategory> = [
   'all',
   'enterable',
   'structures',
+  'platforms',
   'props',
   'nature',
   'interactive',
   'primitives',
   'custom',
 ];
+
+function normSearch(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
 
 export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
   controller,
@@ -95,10 +103,10 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
   const sel = snapshot.selected;
 
   const filteredAssets = useMemo(() => {
-    const q = assetSearch.trim().toLowerCase();
+    const q = normSearch(assetSearch.trim());
     return catalog.filter((a) => {
       if (activeCategory !== 'all' && a.category !== activeCategory) return false;
-      if (q && !a.label.toLowerCase().includes(q) && !a.id.toLowerCase().includes(q)) return false;
+      if (q && !normSearch(a.label).includes(q) && !normSearch(a.id).includes(q)) return false;
       return true;
     });
   }, [catalog, activeCategory, assetSearch, snapshot.catalogCount]);
@@ -617,7 +625,7 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
                     type="text"
                     value={assetSearch}
                     onChange={(e) => setAssetSearch(e.target.value)}
-                    placeholder="Buscar casa, muro, árvore..."
+                    placeholder="Buscar galpão, plataforma, casa..."
                     className="w-full bg-slate-950 border border-slate-700 pl-7 pr-2 py-1 text-[10px] text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                   />
                 </div>

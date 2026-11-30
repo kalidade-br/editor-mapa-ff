@@ -17,6 +17,7 @@ import {
   EditorAssetDef,
   EditorSceneNodeSummary,
   EditorSelectedInfo,
+  formatCleanAssetLabel,
   GizmoMode,
   GizmoSpace,
   importCustomGlbFile,
@@ -120,8 +121,63 @@ interface TerrainEditableEntry {
 }
 
 const NON_SELECTABLE_RE =
-  /main_large_terrain|b2_neoparadise_terrain|b2_neoparadise_water|b2_neoparadise_road|highway|airport_road|p_road|ocean|sky|cloud/i;
+  /main_large_terrain|b2_neoparadise_terrain|b2_neoparadise_water|b2_neoparadise_road|mainhighway|airport_road|p_road|unsurfacedroad|runway|ocean|sky|cloud|text_material/i;
 const TERRAIN_EDIT_RE = /main_large_terrain|b2_neoparadise_terrain|terrain/i;
+
+function isEffectivelyVisible(obj: THREE.Object3D | null): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (!cur.visible) return false;
+    if (
+      cur.userData?.editorDeleted ||
+      cur.userData?.editorHelper ||
+      cur.userData?.editorGhost ||
+      cur.userData?.isOceanSkirt
+    ) {
+      return false;
+    }
+    cur = cur.parent;
+  }
+  return true;
+}
+
+/**
+ * Baked GLB meshes (e.g. from bermuda.glb / hangar.glb) store vertices at island world coords
+ * with object.position = (0,0,0), causing TransformControls gizmos to spawn at (0,0,0).
+ * Re-pivoting geometry to local bottom-center preserves exact world appearance while moving
+ * the gizmo and rotation/scale pivot directly onto the selected structure.
+ */
+function ensureLocalBottomCenterPivot(obj: THREE.Object3D): void {
+  if (!(obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh) return;
+  const mesh = obj as THREE.Mesh;
+  if (mesh.userData?.editorRepivoted || mesh.userData?.editorPlaced || mesh.userData?.editorPromoted) {
+    return;
+  }
+  if (TERRAIN_EDIT_RE.test(mesh.name)) return;
+  if (!mesh.geometry?.attributes?.position) return;
+
+  if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+  const bb = mesh.geometry.boundingBox;
+  if (!bb || bb.isEmpty()) return;
+
+  const cx = (bb.min.x + bb.max.x) * 0.5;
+  const cy = bb.min.y;
+  const cz = (bb.min.z + bb.max.z) * 0.5;
+
+  // Only re-pivot if geometry center is significantly offset from local origin
+  if (mesh.position.lengthSq() < 0.01 && cx * cx + cy * cy + cz * cz > 1.5) {
+    mesh.geometry = mesh.geometry.clone();
+    mesh.geometry.translate(-cx, -cy, -cz);
+    mesh.geometry.computeBoundingBox();
+    mesh.geometry.computeBoundingSphere();
+
+    const offset = new THREE.Vector3(cx, cy, cz);
+    offset.multiply(mesh.scale).applyQuaternion(mesh.quaternion);
+    mesh.position.add(offset);
+    mesh.updateMatrixWorld(true);
+    mesh.userData.editorRepivoted = true;
+  }
+}
 
 function captureTransform(obj: THREE.Object3D): TransformSnapshot {
   return {
@@ -726,10 +782,12 @@ export class MapEditorController {
     obj.position.set(x, y, z);
     obj.rotation.set(0, yawRad, 0);
     obj.scale.set(1, 1, 1);
+    obj.visible = true;
     obj.userData = {
       ...obj.userData,
       editorSelectable: true,
       editorPlaced: true,
+      editorDeleted: false,
       assetId: def.id,
       editorLabel: def.label,
       editorCategory: def.category,
@@ -741,6 +799,7 @@ export class MapEditorController {
     obj.updateMatrixWorld(true);
     this.pushUndo({ type: 'add', object: obj, parent: this.world.editorPlacedGroup });
     this.selectObject(obj);
+    this.world.rebuildBermudaCollisionAndMinimap();
     this.setStatus(`"${def.label}" adicionado ao mapa.`);
     return obj;
   }
@@ -762,7 +821,13 @@ export class MapEditorController {
       oldCenter.z,
       oldBox.min.y,
     );
-    const placeY = Number.isFinite(terrainY) && terrainY > BERMUDA_GLB_WATER_Y - 2 ? terrainY - 0.1 : oldBox.min.y;
+    const isElevatedOnPlatform =
+      Number.isFinite(terrainY) && oldBox.min.y > terrainY + 1.5;
+    const placeY = isElevatedOnPlatform
+      ? oldBox.min.y
+      : Number.isFinite(terrainY) && terrainY > BERMUDA_GLB_WATER_Y - 2
+        ? Math.min(oldBox.min.y, terrainY) - 0.05
+        : oldBox.min.y;
     const yaw = typeof oldObj.userData?.footprintYaw === 'number'
       ? oldObj.userData.footprintYaw
       : oldObj.rotation.y;
@@ -775,27 +840,28 @@ export class MapEditorController {
     if (matchOriginalSize && def.size.w > 0.2 && def.size.d > 0.2) {
       const targetW = typeof oldObj.userData?.footprintW === 'number' ? oldObj.userData.footprintW : oldSize.x;
       const targetD = typeof oldObj.userData?.footprintD === 'number' ? oldObj.userData.footprintD : oldSize.z;
-      // Pick closest rotational orientation between 0 and 90 deg
       const ratioA = Math.abs(targetW / def.size.w - targetD / def.size.d);
       const ratioB = Math.abs(targetW / def.size.d - targetD / def.size.w);
       let sx = 1;
       let sz = 1;
       if (ratioB < ratioA) {
         newObj.rotation.y += Math.PI * 0.5;
-        sx = THREE.MathUtils.clamp(targetD / def.size.w, 0.45, 2.5);
-        sz = THREE.MathUtils.clamp(targetW / def.size.d, 0.45, 2.5);
+        sx = THREE.MathUtils.clamp(targetD / def.size.w, 0.35, 3.0);
+        sz = THREE.MathUtils.clamp(targetW / def.size.d, 0.35, 3.0);
       } else {
-        sx = THREE.MathUtils.clamp(targetW / def.size.w, 0.45, 2.5);
-        sz = THREE.MathUtils.clamp(targetD / def.size.d, 0.45, 2.5);
+        sx = THREE.MathUtils.clamp(targetW / def.size.w, 0.35, 3.0);
+        sz = THREE.MathUtils.clamp(targetD / def.size.d, 0.35, 3.0);
       }
-      const sy = THREE.MathUtils.clamp((sx + sz) * 0.5, 0.6, 2.0);
+      const sy = THREE.MathUtils.clamp((sx + sz) * 0.5, 0.5, 2.5);
       newObj.scale.set(sx, sy, sz);
     }
 
+    newObj.visible = true;
     newObj.userData = {
       ...newObj.userData,
       editorSelectable: true,
       editorPlaced: true,
+      editorDeleted: false,
       assetId: def.id,
       editorLabel: def.label,
       editorCategory: def.category,
@@ -805,6 +871,7 @@ export class MapEditorController {
     };
 
     oldObj.visible = false;
+    oldObj.userData.editorDeleted = true;
     this.markModifiedIfBuiltin(oldObj);
     this.world.editorPlacedGroup.add(newObj);
     newObj.updateMatrixWorld(true);
@@ -817,17 +884,23 @@ export class MapEditorController {
     });
 
     this.selectObject(newObj);
+    this.world.rebuildBermudaCollisionAndMinimap();
     this.setStatus(`Substituído por "${def.label}" com sucesso!`);
   }
 
   public selectObject(obj: THREE.Object3D | null): void {
-    this.selectedObj = obj;
-    if (obj && obj.visible) {
+    if (obj && isEffectivelyVisible(obj)) {
+      ensureLocalBottomCenterPivot(obj);
+      if (!obj.userData.editorLabel && obj.name) {
+        obj.userData.editorLabel = formatCleanAssetLabel(obj.name, obj.name);
+      }
+      this.selectedObj = obj;
       this.gizmo.attach(obj);
       this.gizmoHelper.visible = true;
       this.selectionBoxHelper.visible = true;
       this.refreshSelectionBox();
     } else {
+      this.selectedObj = null;
       this.gizmo.detach();
       this.gizmoHelper.visible = false;
       this.selectionBoxHelper.visible = false;
@@ -942,20 +1015,31 @@ export class MapEditorController {
   public duplicateSelected(): void {
     if (!this.selectedObj) return;
     const src = this.selectedObj;
+    ensureLocalBottomCenterPivot(src);
+    src.updateMatrixWorld(true);
+    const wPos = new THREE.Vector3();
+    const wQuat = new THREE.Quaternion();
+    const wScale = new THREE.Vector3();
+    src.matrixWorld.decompose(wPos, wQuat, wScale);
+
     const clone = src.clone(true);
     clone.name = `EditorPlaced_${this.placedUidSeq++}_${(src.userData?.editorLabel || src.name || 'Copia').replace(/\s+/g, '_')}`;
-    clone.position.x += 2.0;
-    clone.position.z += 2.0;
+    clone.position.set(wPos.x + 2.0, wPos.y, wPos.z + 2.0);
+    clone.quaternion.copy(wQuat);
+    clone.scale.copy(wScale);
+    clone.visible = true;
     clone.userData = {
       ...src.userData,
       editorSelectable: true,
       editorPlaced: true,
+      editorDeleted: false,
       noInstanceBatch: true,
     };
     this.world.editorPlacedGroup.add(clone);
     clone.updateMatrixWorld(true);
     this.pushUndo({ type: 'add', object: clone, parent: this.world.editorPlacedGroup });
     this.selectObject(clone);
+    this.world.rebuildBermudaCollisionAndMinimap();
     this.setStatus('Objeto duplicado!');
   }
 
@@ -964,9 +1048,11 @@ export class MapEditorController {
     const target = this.selectedObj;
     const prevVisible = target.visible;
     target.visible = false;
+    target.userData.editorDeleted = true;
     this.markModifiedIfBuiltin(target);
     this.pushUndo({ type: 'delete', object: target, prevVisible });
     this.selectObject(null);
+    this.world.rebuildBermudaCollisionAndMinimap();
     this.setStatus('Objeto removido (Ctrl+Z para desfazer).');
   }
 
@@ -997,23 +1083,33 @@ export class MapEditorController {
   public undo(): void {
     const action = this.undoStack.pop();
     if (!action) return;
+    let needsCollisionRebuild = false;
     if (action.type === 'transform') {
       applyTransform(action.target, action.before);
       this.selectObject(action.target);
     } else if (action.type === 'add') {
       action.object.visible = false;
+      action.object.userData.editorDeleted = true;
       if (this.selectedObj === action.object) this.selectObject(null);
+      needsCollisionRebuild = true;
     } else if (action.type === 'delete') {
       action.object.visible = action.prevVisible;
+      action.object.userData.editorDeleted = !action.prevVisible;
       this.selectObject(action.object);
+      needsCollisionRebuild = true;
     } else if (action.type === 'replace') {
       action.newObj.visible = false;
+      action.newObj.userData.editorDeleted = true;
       action.oldObj.visible = true;
+      action.oldObj.userData.editorDeleted = false;
       this.selectObject(action.oldObj);
+      needsCollisionRebuild = true;
     } else if (action.type === 'terrain') {
       this.applyTerrainPatches(action.patches, true);
+      needsCollisionRebuild = true;
     }
     this.redoStack.push(action);
+    if (needsCollisionRebuild) this.world.rebuildBermudaCollisionAndMinimap();
     this.refreshSelectionBox();
     this.scheduleAutosave();
     this.onUpdate();
@@ -1022,24 +1118,34 @@ export class MapEditorController {
   public redo(): void {
     const action = this.redoStack.pop();
     if (!action) return;
+    let needsCollisionRebuild = false;
     if (action.type === 'transform') {
       applyTransform(action.target, action.after);
       this.selectObject(action.target);
     } else if (action.type === 'add') {
       if (!action.object.parent) action.parent.add(action.object);
       action.object.visible = true;
+      action.object.userData.editorDeleted = false;
       this.selectObject(action.object);
+      needsCollisionRebuild = true;
     } else if (action.type === 'delete') {
       action.object.visible = false;
+      action.object.userData.editorDeleted = true;
       if (this.selectedObj === action.object) this.selectObject(null);
+      needsCollisionRebuild = true;
     } else if (action.type === 'replace') {
       action.oldObj.visible = false;
+      action.oldObj.userData.editorDeleted = true;
       action.newObj.visible = true;
+      action.newObj.userData.editorDeleted = false;
       this.selectObject(action.newObj);
+      needsCollisionRebuild = true;
     } else if (action.type === 'terrain') {
       this.applyTerrainPatches(action.patches, false);
+      needsCollisionRebuild = true;
     }
     this.undoStack.push(action);
+    if (needsCollisionRebuild) this.world.rebuildBermudaCollisionAndMinimap();
     this.refreshSelectionBox();
     this.scheduleAutosave();
     this.onUpdate();
@@ -1282,7 +1388,11 @@ export class MapEditorController {
     forcedName?: string,
   ): THREE.Mesh {
     const matLocal = new THREE.Matrix4();
-    const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+    const hiddenMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(0, -99999, 0),
+      new THREE.Quaternion(),
+      new THREE.Vector3(0.0001, 0.0001, 0.0001),
+    );
     inst.getMatrixAt(instanceId, matLocal);
 
     const worldMat = new THREE.Matrix4().multiplyMatrices(inst.matrixWorld, matLocal);
@@ -1305,17 +1415,27 @@ export class MapEditorController {
       editorSelectable: true,
       noInstanceBatch: true,
       editorPromoted: true,
+      editorDeleted: false,
       persistentKey: mesh.name,
-      editorLabel: inst.name ? `${inst.name} #${instanceId}` : `Objeto #${this.promotedUidSeq}`,
+      editorLabel: inst.userData?.editorLabel
+        ? `${inst.userData.editorLabel} #${instanceId}`
+        : inst.name
+          ? `${inst.name} #${instanceId}`
+          : `Objeto #${this.promotedUidSeq}`,
       editorCategory: 'props',
     };
 
-    // Hide original instance slot
-    inst.setMatrixAt(instanceId, zeroMat);
+    // Hide original instance slot reliably for both Raycaster & CollisionGrid
+    if (!inst.userData.editorHiddenInstances) {
+      inst.userData.editorHiddenInstances = new Set<number>();
+    }
+    (inst.userData.editorHiddenInstances as Set<number>).add(instanceId);
+    inst.setMatrixAt(instanceId, hiddenMat);
     inst.instanceMatrix.needsUpdate = true;
 
     parentTarget.add(mesh);
     mesh.updateMatrixWorld(true);
+    ensureLocalBottomCenterPivot(mesh);
     this.promotedRecords.push({
       instName: inst.name || '',
       instanceId,
@@ -1335,7 +1455,7 @@ export class MapEditorController {
     if (bermudaRoot) targets.push(bermudaRoot);
     for (let i = 0; i < this.world.bermudaGroup.children.length; i++) {
       const ch = this.world.bermudaGroup.children[i];
-      if (ch.userData?.editorSelectable && ch.visible) {
+      if (ch.userData?.editorSelectable && isEffectivelyVisible(ch)) {
         targets.push(ch);
       }
     }
@@ -1344,15 +1464,16 @@ export class MapEditorController {
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i];
       const o = h.object;
-      if (!o.visible || o.userData?.editorHelper || o.userData?.editorGhost || o.userData?.isOceanSkirt) {
+      if (!isEffectivelyVisible(o)) {
         continue;
       }
       if ((o as THREE.InstancedMesh).isInstancedMesh && h.instanceId !== undefined) {
+        if (o.userData?.editorHiddenInstances?.has(h.instanceId)) continue;
         if (NON_SELECTABLE_RE.test(o.name)) continue;
         return this.promoteInstancedHitToEditableMesh(o as THREE.InstancedMesh, h.instanceId);
       }
       const selectable = this.findSelectableParent(o);
-      if (selectable && selectable.visible) return selectable;
+      if (selectable && isEffectivelyVisible(selectable)) return selectable;
     }
     return null;
   }
@@ -1518,7 +1639,7 @@ export class MapEditorController {
     if (!bermudaRoot) return 0;
     let count = 0;
     bermudaRoot.traverse((n) => {
-      if (n.visible && n.userData?.isHollowShell) count++;
+      if (n.userData?.isHollowShell && isEffectivelyVisible(n)) count++;
     });
     return count;
   }
@@ -1528,24 +1649,42 @@ export class MapEditorController {
     const out: EditorSceneNodeSummary[] = [];
     const box = new THREE.Box3();
     const sz = new THREE.Vector3();
+    const ctr = new THREE.Vector3();
 
     const inspectRoot = (root: THREE.Object3D | null, isPlacedGroup: boolean) => {
       if (!root) return;
       root.traverse((node) => {
-        if (!node.visible || node.userData?.editorHelper || node.userData?.editorGhost || node.userData?.isOceanSkirt) {
-          return;
-        }
-        const isSel = Boolean(node.userData?.editorSelectable) || isPlacedGroup && node.parent === root;
-        if (!isSel) return;
+        if (!isEffectivelyVisible(node)) return;
+        if ((node as THREE.InstancedMesh).isInstancedMesh) return;
+
+        const explicitSel =
+          Boolean(node.userData?.editorSelectable) ||
+          (isPlacedGroup && node.parent === root);
+        const isStandaloneGlbStructure =
+          !isPlacedGroup &&
+          (node as THREE.Mesh).isMesh &&
+          !NON_SELECTABLE_RE.test(node.name) &&
+          !TERRAIN_EDIT_RE.test(node.name) &&
+          !this.findSelectableParent(node)?.userData?.editorSelectable;
+
+        if (!explicitSel && !isStandaloneGlbStructure) return;
+
         const isHollow = Boolean(node.userData?.isHollowShell);
         if (onlyHollowShells && !isHollow) return;
 
-        const label = String(node.userData?.editorLabel || node.name || 'Objeto');
+        box.setFromObject(node);
+        if (box.isEmpty()) return;
+        box.getSize(sz);
+        if (isStandaloneGlbStructure && Math.max(sz.x, sz.y, sz.z) < 2.2) return;
+
+        const label = String(
+          node.userData?.editorLabel ||
+            (node.name ? formatCleanAssetLabel(node.name, node.name) : 'Objeto'),
+        );
         if (q && !label.toLowerCase().includes(q) && !node.name.toLowerCase().includes(q)) {
           return;
         }
-        box.setFromObject(node);
-        box.getSize(sz);
+        box.getCenter(ctr);
         out.push({
           uuid: node.uuid,
           name: node.name,
@@ -1555,9 +1694,9 @@ export class MapEditorController {
           isEnterableBuilding: Boolean(node.userData?.isEnterableBuilding),
           isPlaced: Boolean(node.userData?.editorPlaced),
           position: {
-            x: Number(node.position.x.toFixed(1)),
-            y: Number(node.position.y.toFixed(1)),
-            z: Number(node.position.z.toFixed(1)),
+            x: Number(ctr.x.toFixed(1)),
+            y: Number(box.min.y.toFixed(1)),
+            z: Number(ctr.z.toFixed(1)),
           },
           dimensions: {
             w: Number(sz.x.toFixed(1)),
@@ -1572,7 +1711,7 @@ export class MapEditorController {
     inspectRoot(this.world.getBermudaModelRoot(), false);
     for (let i = 0; i < this.world.bermudaGroup.children.length; i++) {
       const ch = this.world.bermudaGroup.children[i];
-      if (ch.userData?.editorSelectable && ch.visible) {
+      if (ch.userData?.editorSelectable && isEffectivelyVisible(ch)) {
         box.setFromObject(ch);
         box.getSize(sz);
         const label = String(ch.userData?.editorLabel || ch.name);
@@ -1600,11 +1739,11 @@ export class MapEditorController {
       }
     }
 
-    return out.slice(0, 220);
+    return out.slice(0, 320);
   }
 
   private buildSelectedInfo(): EditorSelectedInfo | null {
-    if (!this.selectedObj || !this.selectedObj.visible) return null;
+    if (!this.selectedObj || !isEffectivelyVisible(this.selectedObj)) return null;
     const o = this.selectedObj;
     o.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(o);
@@ -1613,7 +1752,10 @@ export class MapEditorController {
     return {
       uuid: o.uuid,
       name: o.name,
-      label: String(o.userData?.editorLabel || o.name || 'Objeto Selecionado'),
+      label: String(
+        o.userData?.editorLabel ||
+          (o.name ? formatCleanAssetLabel(o.name, 'Objeto Selecionado') : 'Objeto Selecionado'),
+      ),
       category: String(o.userData?.editorCategory || 'objeto'),
       isHollowShell: Boolean(o.userData?.isHollowShell),
       isEnterableBuilding: Boolean(o.userData?.isEnterableBuilding),
@@ -2026,6 +2168,7 @@ export class MapEditorController {
         if (!inst) continue;
         const promoted = this.promoteInstancedHitToEditableMesh(inst, pr.instanceId, pr.newName);
         promoted.visible = pr.visible;
+        promoted.userData.editorDeleted = !pr.visible;
         promoted.position.set(pr.pos[0], pr.pos[1], pr.pos[2]);
         promoted.rotation.set(pr.rot[0], pr.rot[1], pr.rot[2]);
         promoted.scale.set(pr.scale[0], pr.scale[1], pr.scale[2]);
@@ -2049,7 +2192,9 @@ export class MapEditorController {
         const key = (mod as SavedBuiltinMod).key || mod.name;
         const target = byKey.get(key) || byName.get(mod.name);
         if (target) {
+          ensureLocalBottomCenterPivot(target);
           target.visible = mod.visible;
+          target.userData.editorDeleted = !mod.visible;
           target.position.set(mod.pos[0], mod.pos[1], mod.pos[2]);
           target.rotation.set(mod.rot[0], mod.rot[1], mod.rot[2]);
           target.scale.set(mod.scale[0], mod.scale[1], mod.scale[2]);

@@ -12,6 +12,7 @@ import type { GlooVariantAssets } from './glooBuilder';
 export type EditorAssetCategory =
   | 'enterable'
   | 'structures'
+  | 'platforms'
   | 'props'
   | 'nature'
   | 'interactive'
@@ -67,7 +68,8 @@ export interface EditorSceneNodeSummary {
 
 export const EDITOR_CATEGORY_LABELS: Record<EditorAssetCategory, string> = {
   enterable: 'Casas c/ Interior',
-  structures: 'Estruturas',
+  structures: 'Galpões & Estruturas',
+  platforms: 'Plataformas & Pisos',
   props: 'Objetos & Props',
   nature: 'Natureza',
   interactive: 'Interativos FF',
@@ -111,10 +113,13 @@ export function normalizeAssetPivotBottomCenter(
 }
 
 function classifyExtractedMesh(name: string, w: number, h: number, d: number): EditorAssetCategory {
-  if (/tree|palm|pine|bush|shrub|hedge|rock|stone|cliff|grass|plant|fern|flower|cactus|log|trunk|foliage/i.test(name)) {
+  if (/tree|palm|pine|bush|shrub|hedge|rock|stone|cliff|grass|plant|fern|flower|cactus|log|trunk|foliage|snakeweed|leave/i.test(name)) {
     return 'nature';
   }
-  if (/house|shed|tower|hangar|warehouse|garage|factory|building|wall|bridge|gate|roof|bunker|shack|tent|shelter|cabin|barrack|container|silo|tank|office|mill|observatory|church|clock/i.test(name)) {
+  if (/plat|floor|ground|stair|ramp|deck|pavement|cementfactory_ground|longplat|tankplatform/i.test(name)) {
+    return 'platforms';
+  }
+  if (/house|shed|tower|hangar|warehouse|garage|factory|building|wall|bridge|gate|roof|bunker|shack|tent|shelter|cabin|barrack|container|silo|tank|office|mill|observatory|church|clock|power_plant|crane|airport|pool|plane|petrol|outpost/i.test(name)) {
     return 'structures';
   }
   if (Math.max(w, d) >= 6.5 || h >= 3.2) {
@@ -123,16 +128,47 @@ function classifyExtractedMesh(name: string, w: number, h: number, d: number): E
   return 'props';
 }
 
-function formatCleanAssetLabel(rawName: string, fallbackPrefix: string): string {
+export function formatCleanAssetLabel(rawName: string, fallbackPrefix = 'Objeto'): string {
   const friendly = getBuildingDisplayName(rawName);
   if (friendly && friendly !== rawName) return friendly;
+
+  const lower = rawName.toLowerCase();
+  if (/building_lod0_metal_04/i.test(rawName)) return 'Cobertura Galpão Claraboias (Factory)';
+  if (/building_lod0\.001_concrete_wall_01_d\.040/i.test(rawName)) return 'Base Concreto Galpão Mega (Factory)';
+  if (/l_inside_metal_longplat_a/i.test(lower)) return 'Plataforma Passarela Metal Longa';
+  if (/l_inside_metal_longplat_b/i.test(lower)) return 'Plataforma Metal Quadrada (9x9m)';
+  if (/l_inside_metal_stairs_a/i.test(lower)) return 'Escada Metal Industrial';
+  if (/l_inside_metal_pillar_a/i.test(lower)) return 'Pilar Metal Industrial';
+  if (/l_dts_cementfactory_ground/i.test(lower)) return 'Plataforma Concreto Factory';
+  if (/tankplatform/i.test(lower)) return 'Plataforma Metálica Tanques';
+  if (/power_plant_a/i.test(lower)) return 'Usina / Chaminé Gigante Factory';
+  if (/airport buliding/i.test(lower)) return 'Torre de Controle Aeroporto';
+  if (/l_crane01/i.test(lower)) return 'Guindaste Portuário';
+  if (/crane_lod/i.test(lower)) return 'Guindaste Gigante';
+  if (/storagetower/i.test(lower)) return 'Silo / Torre Armazenamento';
+  if (/l_oil_tank/i.test(lower)) return 'Tanque de Óleo Cilíndrico';
+  if (/fuel_container/i.test(lower)) return 'Tanque de Combustível';
+  if (/cargo_container|container_big/i.test(lower)) return 'Container de Carga';
+  if (/road_block/i.test(lower)) return 'Barreira / Bloqueio de Estrada';
+  if (/barrierconcrete/i.test(lower)) return 'Barreira de Concreto';
+  if (/^floor\./i.test(lower)) return 'Piso / Laje Concreto GLB';
+  if (/^ground\./i.test(lower)) return 'Base / Piso Estrutural';
+  if (/^pool/i.test(lower)) return 'Piscina';
+  if (/^plane_a/i.test(lower)) return 'Avião Caído A';
+  if (/^plane_b/i.test(lower)) return 'Avião Caído B';
+  if (/electric_tower/i.test(lower)) return 'Torre de Energia';
+  if (/pipe_gas/i.test(lower)) return 'Tubulação Industrial';
+  if (/rock_big/i.test(lower)) return 'Rocha Grande';
+
   const cleaned = rawName
     .replace(/_LOD\d+/gi, '')
     .replace(/\.mesh(\.\d+)?$/gi, '')
+    .replace(/\s*\(\d+\)/g, '')
+    .replace(/_\d+$/g, '')
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned.length > 0 ? cleaned.slice(0, 36) : fallbackPrefix;
+  return cleaned.length > 0 ? cleaned.slice(0, 38) : fallbackPrefix;
 }
 
 function makeCanvasTexture(
@@ -553,6 +589,174 @@ function createPrimitiveDefs(): EditorAssetDef[] {
   ];
 }
 
+function buildCompositeLandmarksFromRaw(
+  extAssets: ExternalWorldAssets | null,
+): EditorAssetDef[] {
+  if (!extAssets) return [];
+  const sources = [extAssets.rawBermuda, extAssets.rawHangar].filter(
+    (g): g is THREE.Group => Boolean(g),
+  );
+  if (sources.length === 0) return [];
+
+  interface MeshEntry {
+    source: THREE.Group;
+    mesh: THREE.Mesh;
+    box: THREE.Box3;
+    center: THREE.Vector3;
+    size: THREE.Vector3;
+  }
+
+  const entries: MeshEntry[] = [];
+  for (const src of sources) {
+    src.updateMatrixWorld(true);
+    src.traverse((node) => {
+      if (!(node as THREE.Mesh).isMesh || (node as THREE.InstancedMesh).isInstancedMesh) return;
+      const mesh = node as THREE.Mesh;
+      if (!mesh.visible || !mesh.geometry) return;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      if (!mesh.geometry.boundingBox) return;
+      const box = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+      const center = new THREE.Vector3();
+      const size = new THREE.Vector3();
+      box.getCenter(center);
+      box.getSize(size);
+      entries.push({ source: src, mesh, box, center, size });
+    });
+  }
+
+  const makeCompositeFromMeshes = (
+    id: string,
+    label: string,
+    category: EditorAssetCategory,
+    meshes: THREE.Mesh[],
+    isEnterable = false,
+  ): EditorAssetDef | null => {
+    if (meshes.length === 0) return null;
+    const container = new THREE.Group();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const seenMeshSet = new Set<THREE.Mesh>();
+    for (const srcMesh of meshes) {
+      if (seenMeshSet.has(srcMesh)) continue;
+      seenMeshSet.add(srcMesh);
+      srcMesh.matrixWorld.decompose(pos, quat, scl);
+      const clone = new THREE.Mesh(srcMesh.geometry, srcMesh.material);
+      clone.name = srcMesh.name;
+      clone.position.copy(pos);
+      clone.quaternion.copy(quat);
+      clone.scale.copy(scl);
+      clone.castShadow = false;
+      clone.receiveShadow = false;
+      clone.frustumCulled = true;
+      container.add(clone);
+    }
+    const norm = normalizeAssetPivotBottomCenter(container);
+    return {
+      id,
+      label,
+      category,
+      isEnterable,
+      size: { w: norm.w, h: norm.h, d: norm.d },
+      createInstance: () => {
+        const inst = norm.group.clone(true);
+        inst.userData.editorLabel = label;
+        inst.userData.isEnterableBuilding = isEnterable;
+        return inst;
+      },
+    };
+  };
+
+  const composites: EditorAssetDef[] = [];
+
+  // 1. Mega Galpão Factory com Claraboias Quadradas no Teto + Plataformas & Escadas Internas
+  const factoryRoof = entries.find((e) => /Building_LOD0_metal_04_D\.027/i.test(e.mesh.name));
+  if (factoryRoof) {
+    const padBox = factoryRoof.box.clone().expandByVector(new THREE.Vector3(3.5, 6.0, 3.5));
+    const parts = entries
+      .filter((e) => {
+        if (e.source !== factoryRoof.source) return false;
+        const n = e.mesh.name;
+        if (/terrain|highway|road|sky|water|ocean|cloud/i.test(n)) return false;
+        if (
+          /Building_LOD0(\.001)?_(metal_04_D\.027|concrete_wall_01_D\.040)|L_Inside_Metal_(LongPlat|Stairs|Pillar)/i.test(
+            n,
+          )
+        ) {
+          return padBox.intersectsBox(e.box);
+        }
+        return false;
+      })
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:galpao_factory_mega',
+      'Galpão Factory Mega (Claraboias & Plataformas)',
+      'enterable',
+      parts,
+      true,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 2. Plataforma de Tanques Completa (3 partes combinadas)
+  const tankPlatMain = entries.find((e) => /tankplatform_lod0\.001/i.test(e.mesh.name));
+  if (tankPlatMain) {
+    const padBox = tankPlatMain.box.clone().expandByVector(new THREE.Vector3(4.0, 4.0, 4.0));
+    const parts = entries
+      .filter((e) => /tankplatform/i.test(e.mesh.name) && padBox.intersectsBox(e.box))
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:tankplatform_completa',
+      'Plataforma de Tanques Completa',
+      'platforms',
+      parts,
+      false,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 3. Piscina Completa (estrutura + piso)
+  const poolWall = entries.find((e) => /^pool_lod1_con03/i.test(e.mesh.name));
+  if (poolWall) {
+    const padBox = poolWall.box.clone().expandByVector(new THREE.Vector3(2.0, 2.0, 2.0));
+    const parts = entries
+      .filter((e) => /^pool_lod1/i.test(e.mesh.name) && padBox.intersectsBox(e.box))
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:pool_completa',
+      'Piscina Completa',
+      'structures',
+      parts,
+      false,
+    );
+    if (def) composites.push(def);
+  }
+
+  // 4. Torre de Controle + Plataforma Aeroporto
+  const airportTower = entries.find((e) => /Airport Buliding_a_LOD0/i.test(e.mesh.name));
+  if (airportTower) {
+    const padBox = airportTower.box.clone().expandByVector(new THREE.Vector3(12.0, 8.0, 12.0));
+    const parts = entries
+      .filter(
+        (e) =>
+          (/Airport Buliding/i.test(e.mesh.name) ||
+            /L_DTS_CementFactory_ground/i.test(e.mesh.name)) &&
+          padBox.intersectsBox(e.box),
+      )
+      .map((e) => e.mesh);
+    const def = makeCompositeFromMeshes(
+      'comp:airport_tower_pad',
+      'Torre Aeroporto + Plataforma Concreto',
+      'structures',
+      parts,
+      false,
+    );
+    if (def) composites.push(def);
+  }
+
+  return composites;
+}
+
 function extractTemplatesFromRawGroup(
   sourceGroup: THREE.Group | null,
   sourcePrefix: string,
@@ -562,15 +766,19 @@ function extractTemplatesFromRawGroup(
 ): void {
   if (!sourceGroup) return;
   const SKIP_RE =
-    /terrain|ground|water|ocean|sea|sky|cloud|highway|airport_road|p_road|road|runway|Text_Material|B2_NeoParadise|LOD[34]|collision|collider/i;
+    /main_large_terrain|b2_neoparadise|terrain|water|ocean|sea|sky|cloud|mainhighway|airport_road|p_road|unsurfacedroad|runway|text_material|lod[34]|collision|collider/i;
 
   const tempBox = new THREE.Box3();
   const tempSize = new THREE.Vector3();
-  let added = 0;
+  const candidates: Array<{
+    mesh: THREE.Mesh;
+    rawName: string;
+    cleanKey: string;
+    maxDim: number;
+  }> = [];
 
   sourceGroup.updateMatrixWorld(true);
   sourceGroup.traverse((node) => {
-    if (added >= maxItems) return;
     if (!(node as THREE.Mesh).isMesh || (node as THREE.InstancedMesh).isInstancedMesh) return;
     const mesh = node as THREE.Mesh;
     if (!mesh.visible || !mesh.geometry) return;
@@ -578,8 +786,10 @@ function extractTemplatesFromRawGroup(
     if (!rawName || SKIP_RE.test(rawName)) return;
 
     const cleanKey = rawName
-      .replace(/\.\d+$/g, '')
+      .replace(/\s*\(\d+\)/g, '')
+      .replace(/\.0*\d+(?=_|$)/g, '')
       .replace(/_LOD\d+/gi, '')
+      .replace(/_\d+$/g, '')
       .toLowerCase();
     if (seenNames.has(cleanKey)) return;
 
@@ -590,24 +800,39 @@ function extractTemplatesFromRawGroup(
     tempBox.getSize(tempSize);
     const maxDim = Math.max(tempSize.x, tempSize.y, tempSize.z);
     const minDim = Math.min(tempSize.x, tempSize.y, tempSize.z);
-    if (maxDim < 0.45 || maxDim > 78 || (tempSize.x > 60 && tempSize.z > 60 && tempSize.y < 1.0)) {
-      return;
-    }
-    if (minDim <= 0.001 && tempSize.y < 0.15) return;
+    if (maxDim < 0.45 || maxDim > 185) return;
+    if (tempSize.x > 110 && tempSize.z > 110 && tempSize.y < 1.5) return;
+    if (minDim <= 0.001 && tempSize.y < 0.08) return;
 
     seenNames.add(cleanKey);
+    candidates.push({ mesh, rawName, cleanKey, maxDim });
+  });
 
-    // Clone geometry + materials normalized to bottom-center (preserving baked scale ratio)
-    const sampleClone = mesh.clone(false);
-    const worldScale = new THREE.Vector3();
-    mesh.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
+  // Prioritize large structures & platforms first so key landmarks always lead the catalog
+  candidates.sort((a, b) => b.maxDim - a.maxDim);
+
+  const worldPos = new THREE.Vector3();
+  const worldQuat = new THREE.Quaternion();
+  const worldScale = new THREE.Vector3();
+  let added = 0;
+
+  for (let i = 0; i < candidates.length && added < maxItems; i++) {
+    const { mesh, rawName, cleanKey } = candidates[i];
+    mesh.matrixWorld.decompose(worldPos, worldQuat, worldScale);
+
+    const sampleClone = new THREE.Mesh(mesh.geometry, mesh.material);
+    sampleClone.name = rawName;
     sampleClone.position.set(0, 0, 0);
-    sampleClone.rotation.set(0, 0, 0);
+    sampleClone.quaternion.copy(worldQuat);
     sampleClone.scale.set(
-      Math.abs(worldScale.x) > 0.001 ? Math.abs(worldScale.x) : 1,
-      Math.abs(worldScale.y) > 0.001 ? Math.abs(worldScale.y) : 1,
-      Math.abs(worldScale.z) > 0.001 ? Math.abs(worldScale.z) : 1,
+      Math.abs(worldScale.x) > 0.001 ? worldScale.x : 1,
+      Math.abs(worldScale.y) > 0.001 ? worldScale.y : 1,
+      Math.abs(worldScale.z) > 0.001 ? worldScale.z : 1,
     );
+    sampleClone.castShadow = false;
+    sampleClone.receiveShadow = false;
+    sampleClone.frustumCulled = true;
+
     const norm = normalizeAssetPivotBottomCenter(sampleClone);
     const category = classifyExtractedMesh(rawName, norm.w, norm.h, norm.d);
     const label = formatCleanAssetLabel(rawName, `${sourcePrefix} #${added + 1}`);
@@ -620,7 +845,7 @@ function extractTemplatesFromRawGroup(
       createInstance: () => norm.group.clone(true),
     });
     added++;
-  });
+  }
 }
 
 export function buildMapEditorCatalog(
@@ -629,7 +854,9 @@ export function buildMapEditorCatalog(
 ): EditorAssetDef[] {
   const catalog: EditorAssetDef[] = [];
 
-  // 1. All 31 real Enterable Buildings (Prototypes)
+  // 1. All 31 real Enterable Buildings (Prototypes) + Composite Mega Landmarks (Factory Skylight Warehouse, etc.)
+  catalog.push(...buildCompositeLandmarksFromRaw(extAssets));
+
   if (extAssets?.buildingPrototypes) {
     extAssets.buildingPrototypes.forEach((proto: BuildingPrototype) => {
       catalog.push({
@@ -659,13 +886,13 @@ export function buildMapEditorCatalog(
   // 3. Modular Construction Primitives
   catalog.push(...createPrimitiveDefs());
 
-  // 4. Unique Structures, Props & Nature extracted directly from loaded GLBs
+  // 4. ALL Unique Structures, Platforms, Props & Nature extracted directly from loaded GLBs
   const seenNames = new Set<string>();
   if (extAssets) {
-    extractTemplatesFromRawGroup(extAssets.rawBermuda, 'bermuda', seenNames, catalog, 55);
-    extractTemplatesFromRawGroup(extAssets.rawHangar, 'hangar', seenNames, catalog, 30);
-    extractTemplatesFromRawGroup(extAssets.lobbyTemplate, 'lobby', seenNames, catalog, 25);
-    extractTemplatesFromRawGroup(extAssets.gladiadoresTemplate, 'arena', seenNames, catalog, 20);
+    extractTemplatesFromRawGroup(extAssets.rawBermuda, 'bermuda', seenNames, catalog, 450);
+    extractTemplatesFromRawGroup(extAssets.rawHangar, 'hangar', seenNames, catalog, 160);
+    extractTemplatesFromRawGroup(extAssets.lobbyTemplate, 'lobby', seenNames, catalog, 80);
+    extractTemplatesFromRawGroup(extAssets.gladiadoresTemplate, 'arena', seenNames, catalog, 80);
   }
 
   return catalog;

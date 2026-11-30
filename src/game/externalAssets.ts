@@ -2028,6 +2028,7 @@ export class MeshCollisionGrid {
       while (cur) {
         if (!cur.visible) return false;
         if (
+          cur.userData?.editorDeleted ||
           cur.userData?.isOceanSkirt ||
           cur.userData?.editorIgnoreCollision ||
           cur.userData?.editorHelper ||
@@ -2143,10 +2144,15 @@ export class MeshCollisionGrid {
 
         if ((mesh as THREE.InstancedMesh).isInstancedMesh) {
           const inst = mesh as THREE.InstancedMesh;
+          const hiddenSet = inst.userData?.editorHiddenInstances as Set<number> | undefined;
           for (let ii = 0; ii < inst.count; ii++) {
+            if (hiddenSet?.has(ii)) continue;
             inst.getMatrixAt(ii, _instLocalMat);
             _instLocalMat.decompose(_instPos, _instQuat, _instScale);
-            if (Math.abs(_instScale.x) < 1e-4 && Math.abs(_instScale.y) < 1e-4 && Math.abs(_instScale.z) < 1e-4) {
+            if (
+              _instPos.y < -50000 ||
+              (Math.abs(_instScale.x) < 1e-3 && Math.abs(_instScale.y) < 1e-3 && Math.abs(_instScale.z) < 1e-3)
+            ) {
               continue;
             }
             _instWorldMat.multiplyMatrices(inst.matrixWorld, _instLocalMat);

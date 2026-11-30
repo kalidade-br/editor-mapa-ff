@@ -2346,9 +2346,15 @@ export function createIslandWorld(
     });
 
     const relMat = new THREE.Matrix4();
+    let batchIdx = 0;
     groups.forEach((entry) => {
       if (entry.meshes.length < 2) return;
+      const sampleName = (entry.meshes[0]?.name || 'Prop')
+        .replace(/[^a-zA-Z0-9_.-]+/g, '_')
+        .slice(0, 42);
       const inst = new THREE.InstancedMesh(entry.geo, entry.mat, entry.meshes.length);
+      inst.name = `InstBatch_${batchIdx++}_${sampleName}`;
+      inst.userData.editorLabel = entry.meshes[0]?.name || `Lote_${batchIdx}`;
       inst.castShadow = false;
       inst.receiveShadow = false;
       inst.frustumCulled = true;
@@ -2755,9 +2761,12 @@ export function createIslandWorld(
         barrelMat,
         bermudaBarrelSpots.length,
       );
+      bermudaBarrelInst.name = 'Bermuda_Explosive_Barrels';
       bermudaBarrelInst.castShadow = false;
       bermudaBarrelInst.receiveShadow = false;
       bermudaBarrelInst.userData.isExplosiveBarrelInst = true;
+      bermudaBarrelInst.userData.editorSelectable = true;
+      bermudaBarrelInst.userData.editorLabel = 'Barril Explosivo';
       bermudaBarrelSpots.forEach(([bx, bz], idx) => {
         const dry = findNearestDrySpot(bx, bz);
         dummy.position.set(dry.x, dry.y + 0.625, dry.z);
@@ -3175,11 +3184,25 @@ export function createIslandWorld(
         Math.abs(cx - GLADIADORES_ORIGIN.x) < 180 &&
         Math.abs(cz - GLADIADORES_ORIGIN.z) < 180;
 
+      const isEditorDeleted = (obj: THREE.Object3D): boolean => {
+        let cur: THREE.Object3D | null = obj;
+        while (cur) {
+          if (cur.userData?.editorDeleted) return true;
+          if (cur === bermudaGroup || cur === scene) break;
+          cur = cur.parent;
+        }
+        return false;
+      };
+
       const effectiveCullDist = structureCullDist * adaptiveDrawScale;
       const keepAllStructures = isAirborne || cy > 45;
       if (bermudaAttached) {
         for (let i = 0; i < bermudaCullables.length; i++) {
           const b = bermudaCullables[i];
+          if (isEditorDeleted(b.obj)) {
+            if (b.obj.visible) b.obj.visible = false;
+            continue;
+          }
           const vis = keepAllStructures
             ? true
             : shouldRenderInView(
@@ -3205,6 +3228,10 @@ export function createIslandWorld(
       const vehCullR = effectiveCullDist + 24;
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
+        if (isEditorDeleted(v.group)) {
+          if (v.group.visible) v.group.visible = false;
+          continue;
+        }
         const vis =
           keepAllStructures || v.driverIsPlayer
             ? true
