@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm install --legacy-peer-deps",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
@@ -13,7 +14,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|audio/|icons/|favicon\\.ico).*)",
+      "source": "/((?!api/|assets/|audio/|icons/|3d/|draco/|skin/|favicon\\.ico).*)",
       "destination": "/index.html"
     }
   ]
