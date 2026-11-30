@@ -178,6 +178,10 @@ export class InputManager {
     }
   }
 
+  public isCodeHeld(code: string): boolean {
+    return this.keys.has(code);
+  }
+
   public attachCanvas(canvas: HTMLElement, onPause?: () => void): void {
     this.detachCanvas();
     this.canvas = canvas;

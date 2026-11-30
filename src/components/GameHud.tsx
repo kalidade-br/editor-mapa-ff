@@ -122,6 +122,7 @@ interface GameHudProps {
   onOpenParachute: () => void;
   onReturnLobby: () => void;
   onSendFriendRequest?: (publicId: string) => void;
+  onTeleportToPosition?: (x: number, z: number) => void;
   onTestDamage: () => void;
   onTestVictory: () => void;
 }
@@ -197,6 +198,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenParachute,
   onReturnLobby,
   onSendFriendRequest,
+  onTeleportToPosition,
   onTestDamage,
   onTestVictory,
 }) => {
@@ -1234,11 +1236,34 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </div>
 
-            <div className="relative w-[min(80vh,90vw)] h-[min(80vh,90vw)] border-2 border-white/45 bg-[#0d3650] shadow-2xl overflow-hidden">
+            {gameState === GameState.EDITOR_EXPLORE && onTeleportToPosition && (
+              <div className="px-3 py-1 bg-cyan-950/90 border border-cyan-400/70 text-[11px] font-black uppercase text-cyan-200 tracking-wider">
+                CLIQUE EM QUALQUER LUGAR DO MAPA PARA TELEPORTAR SEU PERSONAGEM
+              </div>
+            )}
+
+            <div
+              className={`relative w-[min(80vh,90vw)] h-[min(80vh,90vw)] border-2 border-white/45 bg-[#0d3650] shadow-2xl overflow-hidden ${
+                gameState === GameState.EDITOR_EXPLORE && onTeleportToPosition
+                  ? 'cursor-crosshair'
+                  : ''
+              }`}
+            >
               <canvas
                 ref={fullMapCanvasRef}
                 width={512}
                 height={512}
+                onClick={(e) => {
+                  if (gameState !== GameState.EDITOR_EXPLORE || !onTeleportToPosition) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                  const v = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                  const span = mapRange ?? BERMUDA_MAP_RANGE;
+                  const wx = (u * 2 - 1) * span;
+                  const wz = (v * 2 - 1) * span;
+                  onTeleportToPosition(wx, wz);
+                  setFullMapOpen(false);
+                }}
                 className="w-full h-full block"
               />
             </div>

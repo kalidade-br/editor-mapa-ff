@@ -608,6 +608,7 @@ export class BattleRoyaleEngine {
   private stanceSnapTimer = 0;
   private isGrounded = true;
   private isSprinting = false;
+  private exploreFreeFly = false;
   private inWater = false;
   private isSwimming = false;
   private isOnSurfboard = false;
@@ -3366,16 +3367,38 @@ export class BattleRoyaleEngine {
     const editor = this.ensureMapEditor();
     this.stateMachine.forceState(GameState.MAP_EDITOR);
     editor.setEnabled(true);
+    await editor.waitForRestore();
+    this.rebuildSolidObstaclesNoTerrain();
     this.onMapEditorUpdate?.();
   }
 
   public exitMapEditor(target: 'menu' | 'lobby' = 'lobby'): void {
+    this.exploreFreeFly = false;
     this.mapEditor?.saveAutosaveQuiet();
     this.mapEditor?.setEnabled(false);
     this.applyQualitySettings(this.settings);
     this.input.setGameplayActive(false);
     this.stateMachine.forceState(target === 'menu' ? GameState.MENU : GameState.LOBBY);
     this.onMapEditorUpdate?.();
+  }
+
+  public getExploreFreeFly(): boolean {
+    return this.exploreFreeFly;
+  }
+
+  public setExploreFreeFly(enabled: boolean): void {
+    this.exploreFreeFly = enabled;
+    if (enabled) {
+      this.exitVehicleImmediate();
+      this.vel.set(0, 0, 0);
+      this.isGrounded = false;
+    }
+    this.onMapEditorUpdate?.();
+  }
+
+  public toggleExploreFreeFly(): boolean {
+    this.setExploreFreeFly(!this.exploreFreeFly);
+    return this.exploreFreeFly;
   }
 
   public enterEditorExplore(): void {
@@ -3386,9 +3409,10 @@ export class BattleRoyaleEngine {
     this.world.rebuildBermudaCollisionAndMinimap();
     this.rebuildSolidObstaclesNoTerrain();
     this.applyQualitySettings(this.settings);
+    this.exploreFreeFly = false;
 
-    const startX = THREE.MathUtils.clamp(target.x, -920, 920);
-    const startZ = THREE.MathUtils.clamp(target.z, -920, 920);
+    const startX = THREE.MathUtils.clamp(target.x, -1000, 1000);
+    const startZ = THREE.MathUtils.clamp(target.z, -1000, 1000);
     this.resetPlayerForMatch(startX, startZ, false, true);
 
     // Equip full testing kit so user can test houses, windows, vehicles, weapons & gloo walls
@@ -3432,6 +3456,7 @@ export class BattleRoyaleEngine {
   }
 
   public returnFromExploreToEditor(): void {
+    this.exploreFreeFly = false;
     this.exitVehicleImmediate();
     soundEngine.stopVehicleAudio();
     soundEngine.stopRunAudio();
@@ -3448,11 +3473,16 @@ export class BattleRoyaleEngine {
   public teleportExplorePlayer(x: number, z: number): void {
     if (this.stateMachine.getState() !== GameState.EDITOR_EXPLORE) return;
     this.exitVehicleImmediate();
-    const gy = Math.max(this.getDryMinFloorY() + 0.3, this.world.groundHeightAt(x, z));
-    this.pos.set(x, gy, z);
+    const tx = THREE.MathUtils.clamp(x, -1000, 1000);
+    const tz = THREE.MathUtils.clamp(z, -1000, 1000);
+    const baseTerrain = this.world.groundHeightAt(tx, tz);
+    const topSurface = this.resolveFloorHeight(tx, tz, Math.max(baseTerrain + 36, 120), 6.0);
+    const gy = Math.max(this.getDryMinFloorY() + 0.3, baseTerrain, topSurface);
+    this.pos.set(tx, gy + 0.25, tz);
     this.vel.set(0, 0, 0);
     this.isGrounded = true;
     this.hudDirty = true;
+    this.onHudUpdate(this.buildHudSnapshot());
   }
 
   public rebuildEditorCollisions(): void {
@@ -4351,6 +4381,15 @@ export class BattleRoyaleEngine {
       };
     }
     if (this.isBermudaMapActive()) {
+      if (this.stateMachine.getState() === GameState.EDITOR_EXPLORE) {
+        return {
+          minX: -1020,
+          maxX: 1020,
+          minZ: -1020,
+          maxZ: 1020,
+          useIslandRadial: false,
+        };
+      }
       return {
         minX: -880,
         maxX: 880,
@@ -8934,7 +8973,32 @@ export class BattleRoyaleEngine {
     const prevGroundY = this.pos.y;
     const abGround = this.getActiveBounds();
 
-    if (this.vaultTimer > 0) {
+    if (this.stateMachine.getState() === GameState.EDITOR_EXPLORE && this.exploreFreeFly) {
+      const fastFly =
+        this.isSprinting ||
+        this.input.isCodeHeld('ShiftLeft') ||
+        this.input.isCodeHeld('ShiftRight');
+      const flySpeed = fastFly ? 42 : 17;
+      const moveUp =
+        (this.input.isCodeHeld('Space') || this.input.isCodeHeld('KeyE') ? 1 : 0) -
+        (this.input.isCodeHeld('ControlLeft') ||
+        this.input.isCodeHeld('KeyC') ||
+        this.input.isCodeHeld('KeyQ')
+          ? 1
+          : 0);
+      this.vel.set(
+        (forwardX * moveInZ + rightX * moveInX) * flySpeed,
+        moveUp * flySpeed * 0.78,
+        (forwardZ * moveInZ + rightZ * moveInX) * flySpeed,
+      );
+      this.pos.addScaledVector(this.vel, dt);
+      this.pos.x = THREE.MathUtils.clamp(this.pos.x, abGround.minX, abGround.maxX);
+      this.pos.z = THREE.MathUtils.clamp(this.pos.z, abGround.minZ, abGround.maxZ);
+      this.pos.y = THREE.MathUtils.clamp(this.pos.y, this.getDeepWaterMinY() + 0.4, 260);
+      this.isGrounded = false;
+      this.inWater = false;
+      this.isSwimming = false;
+    } else if (this.vaultTimer > 0) {
       const vaultProgressNow = THREE.MathUtils.clamp(1 - this.vaultTimer / this.vaultDuration, 0, 1);
       const ease = vaultProgressNow * vaultProgressNow * (3 - 2 * vaultProgressNow);
       const nextX = THREE.MathUtils.lerp(this.vaultStartX, this.vaultEndX, ease);

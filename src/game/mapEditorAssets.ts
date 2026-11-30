@@ -760,7 +760,7 @@ export async function createCustomGlbAssetFromBuffer(
 
 export async function importCustomGlbFile(file: File): Promise<EditorAssetDef> {
   const buffer = await file.arrayBuffer();
-  const keepBase64 = file.size <= 8 * 1024 * 1024;
+  const keepBase64 = file.size <= 32 * 1024 * 1024;
   return createCustomGlbAssetFromBuffer(buffer, file.name, undefined, keepBase64);
 }
 

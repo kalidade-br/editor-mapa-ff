@@ -77,7 +77,8 @@ import {
   profileFromLocal,
 } from './components/PlayerProfileModal';
 import { MapEditorOverlay } from './components/MapEditorOverlay';
-import { ArrowLeft, MapPin, RefreshCw } from 'lucide-react';
+import { BermudaFullMapModal } from './components/BermudaFullMapModal';
+import { ArrowLeft, Map as MapIcon, MapPin, RefreshCw, Wind } from 'lucide-react';
 
 type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element | null;
@@ -363,6 +364,7 @@ export default function App() {
   const [isBackpackOpen, setIsBackpackOpen] = useState(false);
   const [isShopOpen, setIsShopOpen] = useState(false);
   const [, setEditorRev] = useState(0);
+  const [showExploreMapModal, setShowExploreMapModal] = useState(false);
   const [brMapId, setBrMapId] = useState<BrMapId>('bermuda');
   const [gameVariant, setGameVariant] = useState<GameVariant>('br');
   const [gladiadoresFormat, setGladiadoresFormat] = useState<GladiadoresFormat>('1v1');
@@ -925,7 +927,13 @@ export default function App() {
     prevGladPhaseRef.current = gladPhase;
 
     const modalBlocking =
-      isBackpackOpen || isPaused || isShopOpen || showGgMacroModal || showSettingsModal || showHudEditor;
+      isBackpackOpen ||
+      isPaused ||
+      isShopOpen ||
+      showExploreMapModal ||
+      showGgMacroModal ||
+      showSettingsModal ||
+      showHudEditor;
 
     if (modalBlocking) {
       soundEngine.stopRunAudio();
@@ -985,6 +993,7 @@ export default function App() {
     isBackpackOpen,
     isPaused,
     isShopOpen,
+    showExploreMapModal,
     showGgMacroModal,
     showSettingsModal,
     showHudEditor,
@@ -1039,6 +1048,7 @@ export default function App() {
       setIsPaused(false);
       setIsBackpackOpen(false);
       setIsShopOpen(false);
+      setShowExploreMapModal(false);
 
       if (
         next === GameState.MENU ||
@@ -1818,6 +1828,8 @@ export default function App() {
             controller={ctrl}
             snapshot={ctrl.getSnapshot()}
             pois={mapMeta.pois}
+            mapRange={mapMeta.mapRange}
+            bermudaMinimapCanvas={mapMeta.bermudaMinimapCanvas}
             onExploreWithCharacter={() => {
               soundEngine.playUiConfirm();
               engineRef.current?.enterEditorExplore();
@@ -1949,70 +1961,122 @@ export default function App() {
           }}
           onTestDamage={() => engineRef.current?.applyTestDamage(55)}
           onTestVictory={() => engineRef.current?.triggerVictory()}
+          onTeleportToPosition={(x, z) => engineRef.current?.teleportExplorePlayer(x, z)}
         />
       )}
 
       {/* Floating Quick Bar for Character Explore / Playtest Mode */}
-      {gameState === GameState.EDITOR_EXPLORE && engineRef.current && (
-        <div className="pointer-events-none fixed top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 flex-wrap justify-center px-2">
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playUiClick(760);
-              if (document.pointerLockElement) {
-                document.exitPointerLock?.();
-              }
-              engineRef.current?.returnFromExploreToEditor();
-            }}
-            className="pointer-events-auto px-3 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-black font-black text-[11px] uppercase tracking-wider border border-cyan-200 flex items-center gap-1.5 shadow-xl cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>VOLTAR AO EDITOR</span>
-          </button>
-
-          {mapMeta.pois.length > 0 && (
-            <div className="pointer-events-auto flex items-center gap-1 bg-[#0b1118]/92 border border-white/25 px-2 py-1 shadow-xl">
-              <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <select
-                defaultValue=""
-                onChange={(e) => {
-                  const idx = Number(e.target.value);
-                  const poi = mapMeta.pois[idx];
-                  if (poi) {
-                    engineRef.current?.teleportExplorePlayer(poi.x, poi.z);
+      {gameState === GameState.EDITOR_EXPLORE && engineRef.current && (() => {
+        const freeFly = engineRef.current.getExploreFreeFly();
+        return (
+          <>
+            <div className="pointer-events-none fixed top-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 flex-wrap justify-center px-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(760);
+                  if (document.pointerLockElement) {
+                    document.exitPointerLock?.();
                   }
-                  e.target.value = '';
+                  engineRef.current?.returnFromExploreToEditor();
                 }}
-                className="bg-transparent text-[11px] font-bold text-white outline-none cursor-pointer"
-                title="Teleportar personagem para região"
+                className="pointer-events-auto px-3 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-black font-black text-[11px] uppercase tracking-wider border border-cyan-200 flex items-center gap-1.5 shadow-xl cursor-pointer"
               >
-                <option value="" disabled className="bg-[#0b1118]">
-                  Teleportar POI...
-                </option>
-                {mapMeta.pois.map((p, idx) => (
-                  <option key={p.name} value={idx} className="bg-[#0b1118] text-white">
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>VOLTAR AO EDITOR</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playUiClick(700);
-              engineRef.current?.rebuildEditorCollisions();
-              setMapMeta(engineRef.current!.getMapMetadata());
-            }}
-            className="pointer-events-auto px-2.5 py-1.5 bg-[#0b1118]/92 hover:bg-emerald-900/90 border border-emerald-400/50 text-emerald-200 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5 shadow-xl cursor-pointer"
-            title="Recalcular colisões e minimapa com objetos editados"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span className="hidden sm:inline">Atualizar Colisões</span>
-          </button>
-        </div>
-      )}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(720);
+                  if (document.pointerLockElement) {
+                    document.exitPointerLock?.();
+                  }
+                  setShowExploreMapModal(true);
+                }}
+                className="pointer-events-auto px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-black text-[11px] uppercase tracking-wider border border-amber-200 flex items-center gap-1.5 shadow-xl cursor-pointer"
+                title="Abrir mapa completo e clicar em qualquer lugar para ir com o personagem"
+              >
+                <MapIcon className="w-3.5 h-3.5" />
+                <span>Mapa Livre</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(680);
+                  engineRef.current?.toggleExploreFreeFly();
+                }}
+                className={`pointer-events-auto px-2.5 py-1.5 font-black text-[11px] uppercase tracking-wider border flex items-center gap-1.5 shadow-xl cursor-pointer ${
+                  freeFly
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-black border-emerald-200'
+                    : 'bg-[#0b1118]/92 hover:bg-slate-800 text-slate-100 border-white/25'
+                }`}
+                title="Ativar voo livre (Espaço sobe, C/Ctrl desce, Shift acelera)"
+              >
+                <Wind className="w-3.5 h-3.5" />
+                <span>{freeFly ? 'Voo Livre: ON' : 'Voo Livre'}</span>
+              </button>
+
+              {mapMeta.pois.length > 0 && (
+                <div className="pointer-events-auto flex items-center gap-1 bg-[#0b1118]/92 border border-white/25 px-2 py-1 shadow-xl">
+                  <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const idx = Number(e.target.value);
+                      const poi = mapMeta.pois[idx];
+                      if (poi) {
+                        engineRef.current?.teleportExplorePlayer(poi.x, poi.z);
+                      }
+                      e.target.value = '';
+                    }}
+                    className="bg-transparent text-[11px] font-bold text-white outline-none cursor-pointer"
+                    title="Teleportar personagem para região"
+                  >
+                    <option value="" disabled className="bg-[#0b1118]">
+                      Teleportar POI...
+                    </option>
+                    {mapMeta.pois.map((p, idx) => (
+                      <option key={p.name} value={idx} className="bg-[#0b1118] text-white">
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick(700);
+                  engineRef.current?.rebuildEditorCollisions();
+                  setMapMeta(engineRef.current!.getMapMetadata());
+                }}
+                className="pointer-events-auto px-2.5 py-1.5 bg-[#0b1118]/92 hover:bg-emerald-900/90 border border-emerald-400/50 text-emerald-200 font-bold text-[11px] uppercase tracking-wider flex items-center gap-1.5 shadow-xl cursor-pointer"
+                title="Recalcular colisões e minimapa com objetos editados"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span className="hidden sm:inline">Atualizar Colisões</span>
+              </button>
+            </div>
+
+            <BermudaFullMapModal
+              open={showExploreMapModal}
+              onClose={() => setShowExploreMapModal(false)}
+              onTeleport={(x, z) => {
+                engineRef.current?.teleportExplorePlayer(x, z);
+              }}
+              bermudaMinimapCanvas={mapMeta.bermudaMinimapCanvas}
+              mapRange={mapMeta.mapRange}
+              pois={mapMeta.pois}
+              currentPos={{ x: hud.playerX, z: hud.playerZ }}
+              title="TELEPORTAR PARA QUALQUER LUGAR DE BERMUDA"
+            />
+          </>
+        );
+      })()}
 
       {inGameplayHud && isBackpackOpen && !isPaused && engineRef.current && (
         <BackpackModal

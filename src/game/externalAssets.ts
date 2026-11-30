@@ -1586,6 +1586,7 @@ function integrateBermuda2Remastered(
       }
 
       const clone = proto.group.clone(true);
+      clone.name = `Casa_B2_${i}_${proto.id}`;
       const sx = THREE.MathUtils.clamp(comp.shortW / proto.shortW, 0.80, 1.28);
       const sz = THREE.MathUtils.clamp(comp.longD / proto.longD, 0.80, 1.28);
       const sy = THREE.MathUtils.clamp((sx + sz) * 0.5, 0.88, 1.16);

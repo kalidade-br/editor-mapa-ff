@@ -13,6 +13,7 @@ import {
   ImagePlus,
   Layers,
   Lock,
+  Map as MapIcon,
   MapPin,
   Mountain,
   Move,
@@ -29,6 +30,7 @@ import {
   Unlock,
   Upload,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   CustomImageShape,
@@ -40,11 +42,14 @@ import {
 } from '../game/mapEditorAssets';
 import type { EditorUiSnapshot, MapEditorController } from '../game/mapEditorController';
 import type { PoiMarker } from '../game/types';
+import { BermudaFullMapModal } from './BermudaFullMapModal';
 
 interface MapEditorOverlayProps {
   controller: MapEditorController;
   snapshot: EditorUiSnapshot;
   pois: PoiMarker[];
+  mapRange: number;
+  bermudaMinimapCanvas: HTMLCanvasElement | null;
   onExploreWithCharacter: () => void;
   onExitToLobby: () => void;
 }
@@ -64,6 +69,8 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
   controller,
   snapshot,
   pois,
+  mapRange,
+  bermudaMinimapCanvas,
   onExploreWithCharacter,
   onExitToLobby,
 }) => {
@@ -77,6 +84,8 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
   const [uniformScaleLock, setUniformScaleLock] = useState(true);
   const [imageShape, setImageShape] = useState<CustomImageShape>('panel');
   const [matchReplaceSize, setMatchReplaceSize] = useState(true);
+  const [fullMapOpen, setFullMapOpen] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   const glbInputRef = useRef<HTMLInputElement | null>(null);
   const imgInputRef = useRef<HTMLInputElement | null>(null);
@@ -214,9 +223,29 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
             </span>
           )}
           {asset.isCustom && (
-            <span className="absolute top-1 left-1 px-1 py-0.5 bg-cyan-600/95 text-white text-[8px] font-black uppercase tracking-wide">
-              UPLOAD
-            </span>
+            <>
+              <span className="absolute top-1 left-1 px-1 py-0.5 bg-cyan-600/95 text-white text-[8px] font-black uppercase tracking-wide">
+                UPLOAD
+              </span>
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void controller.deleteCustomAsset(asset.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.stopPropagation();
+                    void controller.deleteCustomAsset(asset.id);
+                  }
+                }}
+                title="Excluir este upload salvo do navegador"
+                className="absolute top-1 right-1 p-0.5 bg-red-800/90 hover:bg-red-600 text-white cursor-pointer"
+              >
+                <X className="w-2.5 h-2.5" />
+              </span>
+            </>
           )}
           <span className="absolute bottom-1 right-1 px-1 bg-black/80 text-[8px] font-mono text-slate-300">
             {asset.size.w}×{asset.size.d}m
@@ -419,12 +448,24 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
 
             <button
               type="button"
+              onClick={() => controller.saveNow()}
+              title="Salvar assets e progresso agora no navegador (localStorage)"
+              className="px-2 py-1.5 bg-emerald-950/90 hover:bg-emerald-900 border border-emerald-500/70 text-[10px] font-bold text-emerald-200 flex items-center gap-1 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5 text-emerald-300" />
+              <span className="hidden xl:inline">
+                {snapshot.lastSavedAt ? `Salvo ${snapshot.lastSavedAt}` : 'Salvar Agora'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => controller.downloadProjectJson()}
-              title="Salvar Projeto (.JSON)"
+              title="Baixar Projeto (.JSON)"
               className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
             >
-              <Save className="w-3.5 h-3.5 text-amber-300" />
-              <span className="hidden md:inline">Salvar</span>
+              <FolderOpen className="w-3.5 h-3.5 text-amber-300" />
+              <span className="hidden md:inline">Exportar JSON</span>
             </button>
 
             <button
@@ -433,8 +474,8 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
               title="Abrir Projeto (.JSON)"
               className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
             >
-              <FolderOpen className="w-3.5 h-3.5 text-cyan-300" />
-              <span className="hidden md:inline">Abrir</span>
+              <Upload className="w-3.5 h-3.5 text-cyan-300" />
+              <span className="hidden md:inline">Abrir JSON</span>
             </button>
 
             <button
@@ -445,6 +486,15 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
             >
               <Download className="w-3.5 h-3.5" />
               <span>{snapshot.isExporting ? 'Exportando...' : 'Baixar Mapa .GLB'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(true)}
+              title="Limpar progresso e uploads salvos no navegador"
+              className="p-1.5 bg-red-950/75 hover:bg-red-900 border border-red-700/70 text-red-200 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -967,12 +1017,22 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM BAR: POI TELEPORT + STATUS MESSAGE + CAMERA SHORTCUTS */}
+      {/* BOTTOM BAR: FULL MAP PICKER + POI TELEPORT + STATUS MESSAGE + CAMERA SHORTCUTS */}
       <footer className="pointer-events-auto bg-[#0a1019]/95 border-t border-slate-700/90 px-3 py-1 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setFullMapOpen(true)}
+            className="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 border border-cyan-300 text-slate-950 font-black uppercase flex items-center gap-1.5 cursor-pointer"
+            title="Abrir mapa completo e clicar em qualquer lugar para ir até lá"
+          >
+            <MapIcon className="w-3.5 h-3.5" />
+            <span>Mapa (Ir p/ Qualquer Lugar)</span>
+          </button>
+
           <span className="text-amber-300 font-black uppercase flex items-center gap-1">
             <MapPin className="w-3.5 h-3.5" />
-            <span>Ir para local:</span>
+            <span className="hidden sm:inline">POI:</span>
           </span>
           <select
             defaultValue=""
@@ -993,6 +1053,10 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
               </option>
             ))}
           </select>
+
+          <span className="text-[9px] font-mono text-slate-400 hidden md:inline">
+            Câmera X:{snapshot.cameraTarget.x} Z:{snapshot.cameraTarget.z}
+          </span>
         </div>
 
         {snapshot.statusMessage ? (
@@ -1002,10 +1066,62 @@ export const MapEditorOverlay: React.FC<MapEditorOverlayProps> = ({
         ) : (
           <div className="hidden lg:block text-[9px] font-mono text-slate-400">
             Clique Esq: Selecionar/Mover Linhas · Arrastar: Orbitar · Botão Dir: Arrastar Câmera ·
-            WASD+QE: Voar · Scroll: Zoom · Del: Excluir
+            WASD+QE+Shift: Voar · Del: Excluir · Auto-save ativo
           </div>
         )}
       </footer>
+
+      {/* Interactive Full Map Click-Anywhere Teleport Modal */}
+      <BermudaFullMapModal
+        open={fullMapOpen}
+        onClose={() => setFullMapOpen(false)}
+        onTeleport={(x, z) => controller.teleportCameraTo(x, Number.NaN, z, 55)}
+        bermudaMinimapCanvas={bermudaMinimapCanvas}
+        mapRange={mapRange}
+        pois={pois}
+        currentPos={snapshot.cameraTarget}
+        title="MAPA DE BERMUDA — CLIQUE EM QUALQUER LUGAR PARA IR"
+      />
+
+      {/* In-UI Confirm Reset Modal (never window.confirm) */}
+      {confirmClearOpen && (
+        <div
+          onClick={() => setConfirmClearOpen(false)}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 pointer-events-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-[#0f1724] border-2 border-red-500 p-4 space-y-3 shadow-2xl"
+          >
+            <div className="text-xs font-black uppercase text-red-300">
+              Limpar Uploads e Progresso Salvo?
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              Isso apagará os assets enviados por upload e as edições salvas no navegador
+              (localStorage). Objetos já colocados na sessão atual também serão limpos.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearOpen(false)}
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-bold uppercase cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmClearOpen(false);
+                  void controller.resetAllSavedProgress();
+                }}
+                className="px-3 py-1.5 bg-red-600 hover:bg-red-500 text-white text-[10px] font-black uppercase cursor-pointer"
+              >
+                Limpar Tudo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

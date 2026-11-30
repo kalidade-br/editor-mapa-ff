@@ -24,6 +24,21 @@ import {
   TerrainBrushMode,
 } from './mapEditorAssets';
 import type { WorldHandle } from './worldBuilder';
+import {
+  clearAllEditorStorage,
+  loadCustomAssetsFromStorage,
+  loadProjectFromLocalStorage,
+  MapEditorProjectData,
+  saveCustomAssetsToStorage,
+  SavedBuiltinMod,
+  SavedCustomAssetRecord,
+  SavedPlacedRecord,
+  SavedPromotedInstancedRecord,
+  SavedTerrainMeshDelta,
+  saveProjectToLocalStorage,
+} from './mapEditorStorage';
+
+export type { MapEditorProjectData };
 
 export interface EditorUiSnapshot {
   enabled: boolean;
@@ -43,6 +58,9 @@ export interface EditorUiSnapshot {
   placedCount: number;
   hollowShellCount: number;
   catalogCount: number;
+  customAssetCount: number;
+  cameraTarget: { x: number; z: number };
+  lastSavedAt: string | null;
   statusMessage: string | null;
   isExporting: boolean;
 }
@@ -88,45 +106,6 @@ type UndoAction =
       patches: TerrainVertexPatch[];
     };
 
-interface SavedCustomAssetRecord {
-  id: string;
-  label: string;
-  customKind: 'glb' | 'image';
-  customImageShape?: CustomImageShape;
-  sourceBase64: string;
-}
-
-interface SavedPlacedRecord {
-  assetId: string;
-  label: string;
-  pos: [number, number, number];
-  rot: [number, number, number];
-  scale: [number, number, number];
-}
-
-interface SavedBuiltinMod {
-  name: string;
-  visible: boolean;
-  pos: [number, number, number];
-  rot: [number, number, number];
-  scale: [number, number, number];
-}
-
-interface SavedTerrainMeshDelta {
-  meshName: string;
-  indices: number[];
-  yValues: number[];
-}
-
-export interface MapEditorProjectData {
-  version: 1;
-  savedAt: string;
-  customAssets: SavedCustomAssetRecord[];
-  placedItems: SavedPlacedRecord[];
-  modifiedBuiltins: SavedBuiltinMod[];
-  terrainDeltas: SavedTerrainMeshDelta[];
-}
-
 interface TerrainSpatialVertexGroup {
   indices: number[];
   wx: number;
@@ -140,7 +119,6 @@ interface TerrainEditableEntry {
   worldMat: THREE.Matrix4;
 }
 
-const AUTOSAVE_KEY = 'ff17_map_editor_autosave_v1';
 const NON_SELECTABLE_RE =
   /main_large_terrain|b2_neoparadise_terrain|b2_neoparadise_water|b2_neoparadise_road|highway|airport_road|p_road|ocean|sky|cloud/i;
 const TERRAIN_EDIT_RE = /main_large_terrain|b2_neoparadise_terrain|terrain/i;
@@ -210,6 +188,13 @@ export class MapEditorController {
   private terrainCache: TerrainEditableEntry[] | null = null;
   private modifiedBuiltinSet = new Set<THREE.Object3D>();
   private modifiedTerrainMeshes = new Set<THREE.Mesh>();
+  private originalTerrainY = new WeakMap<THREE.Mesh, Float32Array>();
+  private terrainAutoFixed = false;
+  private promotedRecords: Array<{
+    instName: string;
+    instanceId: number;
+    mesh: THREE.Mesh;
+  }> = [];
 
   private selectedObj: THREE.Object3D | null = null;
   private dragStartTransform: TransformSnapshot | null = null;
@@ -224,6 +209,11 @@ export class MapEditorController {
   private statusMessage: string | null = null;
   private statusTimeout: number | null = null;
   private isExporting = false;
+  private lastSavedAt: string | null = null;
+  private autosaveDebounceTimer: number | null = null;
+  private storageRestoreStarted = false;
+  private storageRestorePromise: Promise<void> | null = null;
+  private persistentKeyAssigned = false;
 
   // Camera WASD / QE fly keys
   private readonly heldKeys = new Set<string>();
@@ -245,14 +235,14 @@ export class MapEditorController {
     this.glooAssets = glooAssets;
     this.onUpdate = onUpdate;
 
-    // 1. OrbitControls for smooth editor camera
+    // 1. OrbitControls for unrestricted full-map camera travel
     this.orbit = new OrbitControls(world.camera, renderer.domElement);
     this.orbit.enabled = false;
     this.orbit.enableDamping = true;
     this.orbit.dampingFactor = 0.08;
-    this.orbit.maxDistance = 1250;
-    this.orbit.minDistance = 2.0;
-    this.orbit.maxPolarAngle = Math.PI * 0.495;
+    this.orbit.maxDistance = 2600;
+    this.orbit.minDistance = 1.5;
+    this.orbit.maxPolarAngle = Math.PI * 0.92;
     this.orbit.screenSpacePanning = true;
 
     // 2. TransformControls with colored X/Y/Z axis lines
@@ -335,7 +325,12 @@ export class MapEditorController {
     dom.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('beforeunload', this.onBeforeUnload);
   }
+
+  private readonly onBeforeUnload = (): void => {
+    this.saveAutosaveQuiet();
+  };
 
   public dispose(): void {
     const dom = this.renderer.domElement;
@@ -345,6 +340,11 @@ export class MapEditorController {
     dom.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
+    if (this.autosaveDebounceTimer !== null) {
+      window.clearTimeout(this.autosaveDebounceTimer);
+      this.autosaveDebounceTimer = null;
+    }
     this.orbit.dispose();
     this.gizmo.dispose();
     this.thumbRenderer.dispose();
@@ -371,6 +371,28 @@ export class MapEditorController {
     return this.ensureCatalog();
   }
 
+  private assignPersistentKeys(): void {
+    if (this.persistentKeyAssigned) return;
+    const seenCounts = new Map<string, number>();
+    const tagNode = (node: THREE.Object3D) => {
+      if (node.userData?.persistentKey) return;
+      const base = node.name || 'Node';
+      const idx = seenCounts.get(base) ?? 0;
+      seenCounts.set(base, idx + 1);
+      node.userData.persistentKey = idx === 0 ? base : `${base}__${idx}`;
+    };
+    const bermudaRoot = this.world.getBermudaModelRoot();
+    if (bermudaRoot) {
+      bermudaRoot.traverse((n) => tagNode(n));
+    }
+    this.world.bermudaGroup.children.forEach((ch) => {
+      if (ch !== bermudaRoot && ch !== this.world.editorPlacedGroup) {
+        tagNode(ch);
+      }
+    });
+    this.persistentKeyAssigned = true;
+  }
+
   public getSnapshot(): EditorUiSnapshot {
     const selected = this.buildSelectedInfo();
     return {
@@ -391,6 +413,12 @@ export class MapEditorController {
       placedCount: this.world.editorPlacedGroup.children.filter((c) => c.visible).length,
       hollowShellCount: this.countHollowShells(),
       catalogCount: this.catalog.length,
+      customAssetCount: this.catalog.filter((a) => a.isCustom).length,
+      cameraTarget: {
+        x: Number(this.orbit.target.x.toFixed(1)),
+        z: Number(this.orbit.target.z.toFixed(1)),
+      },
+      lastSavedAt: this.lastSavedAt,
       statusMessage: this.statusMessage,
       isExporting: this.isExporting,
     };
@@ -401,17 +429,18 @@ export class MapEditorController {
     this.orbit.enabled = next;
     if (next) {
       this.ensureCatalog();
+      this.assignPersistentKeys();
       this.world.bermudaGroup.visible = true;
       this.world.safeZoneMesh.visible = false;
       this.world.waitLobbyGroup.visible = false;
       this.world.gladiadoresGroup.visible = false;
 
       // Wide camera clip and subtle far fog so entire Bermuda island is editable smoothly
-      this.world.camera.far = 2100;
+      this.world.camera.far = 2600;
       this.world.camera.updateProjectionMatrix();
       if (this.world.scene.fog instanceof THREE.Fog) {
-        this.world.scene.fog.near = 750;
-        this.world.scene.fog.far = 1950;
+        this.world.scene.fog.near = 900;
+        this.world.scene.fog.far = 2400;
       }
 
       if (focusTarget) {
@@ -420,6 +449,10 @@ export class MapEditorController {
         // Default scenic Peak/Bimasakti view
         const gy = this.world.groundHeightAt(-135, -165);
         this.teleportCameraTo(-135, gy, -165, 58);
+      }
+
+      if (!this.storageRestoreStarted) {
+        void this.restoreFromBrowserStorage();
       }
 
       if (this.selectedObj && this.selectedObj.visible) {
@@ -510,7 +543,7 @@ export class MapEditorController {
         this.heldKeys.has('KeyE');
       if (hasMove && this.brushMode === 'none') {
         const fast = this.heldKeys.has('ShiftLeft') || this.heldKeys.has('ShiftRight');
-        const speed = (fast ? 95 : 34) * Math.min(dt, 0.05);
+        const speed = (fast ? 135 : 42) * Math.min(dt, 0.05);
         const fwd = new THREE.Vector3();
         this.world.camera.getWorldDirection(fwd);
         fwd.y = 0;
@@ -521,17 +554,17 @@ export class MapEditorController {
         if (this.heldKeys.has('KeyS')) delta.addScaledVector(fwd, -speed);
         if (this.heldKeys.has('KeyD')) delta.addScaledVector(right, speed);
         if (this.heldKeys.has('KeyA')) delta.addScaledVector(right, -speed);
-        if (this.heldKeys.has('KeyE')) delta.y += speed * 0.75;
-        if (this.heldKeys.has('KeyQ')) delta.y -= speed * 0.75;
+        if (this.heldKeys.has('KeyE')) delta.y += speed * 0.8;
+        if (this.heldKeys.has('KeyQ')) delta.y -= speed * 0.8;
         this.world.camera.position.add(delta);
         this.orbit.target.add(delta);
       }
       this.orbit.update();
     }
 
-    // 3. Periodic autosave to localStorage every 25s
+    // 3. Periodic autosave safety net
     this.autosaveTimer += dt;
-    if (this.autosaveTimer > 25) {
+    if (this.autosaveTimer > 15) {
       this.autosaveTimer = 0;
       this.saveAutosaveQuiet();
     }
@@ -643,8 +676,9 @@ export class MapEditorController {
       this.catalog.unshift(def);
       this.catalogById.set(def.id, def);
       this.thumbRenderer.renderAssetThumbnail(this.renderer, def);
+      await this.persistCustomAssetsNow();
       this.startPlaceAsset(def.id);
-      this.setStatus(`Modelo "${def.label}" carregado! Clique no mapa para posicionar.`);
+      this.setStatus(`Modelo "${def.label}" salvo no navegador! Clique no mapa para posicionar.`);
       return def;
     } catch (err) {
       console.error('[MapEditor] Falha ao importar GLB:', err);
@@ -662,14 +696,26 @@ export class MapEditorController {
       const def = await importCustomImageFile(file, shape);
       this.catalog.unshift(def);
       this.catalogById.set(def.id, def);
+      await this.persistCustomAssetsNow();
       this.startPlaceAsset(def.id);
-      this.setStatus(`Imagem "${def.label}" convertida em objeto 3D! Clique no mapa.`);
+      this.setStatus(`Imagem "${def.label}" salva no navegador! Clique no mapa.`);
       return def;
     } catch (err) {
       console.error('[MapEditor] Falha ao importar imagem:', err);
       this.setStatus('Erro ao importar imagem.');
       return null;
     }
+  }
+
+  public async deleteCustomAsset(assetId: string): Promise<void> {
+    const idx = this.catalog.findIndex((a) => a.id === assetId && a.isCustom);
+    if (idx === -1) return;
+    const removed = this.catalog[idx];
+    this.catalog.splice(idx, 1);
+    this.catalogById.delete(assetId);
+    if (this.placingAssetId === assetId) this.cancelPlacement();
+    await this.persistCustomAssetsNow();
+    this.setStatus(`Asset "${removed.label}" removido da lista salva.`);
   }
 
   private placeAssetAt(assetId: string, x: number, y: number, z: number, yawRad: number): THREE.Object3D | null {
@@ -930,10 +976,21 @@ export class MapEditorController {
     }
   }
 
+  private scheduleAutosave(): void {
+    if (this.autosaveDebounceTimer !== null) {
+      window.clearTimeout(this.autosaveDebounceTimer);
+    }
+    this.autosaveDebounceTimer = window.setTimeout(() => {
+      this.autosaveDebounceTimer = null;
+      this.saveAutosaveQuiet();
+    }, 350);
+  }
+
   private pushUndo(action: UndoAction): void {
     this.undoStack.push(action);
     if (this.undoStack.length > 80) this.undoStack.shift();
     this.redoStack.length = 0;
+    this.scheduleAutosave();
     this.onUpdate();
   }
 
@@ -958,6 +1015,7 @@ export class MapEditorController {
     }
     this.redoStack.push(action);
     this.refreshSelectionBox();
+    this.scheduleAutosave();
     this.onUpdate();
   }
 
@@ -983,6 +1041,7 @@ export class MapEditorController {
     }
     this.undoStack.push(action);
     this.refreshSelectionBox();
+    this.scheduleAutosave();
     this.onUpdate();
   }
 
@@ -1039,7 +1098,18 @@ export class MapEditorController {
     return entries;
   }
 
-  public autoFixTerrainUndulations(): void {
+  private snapshotOriginalTerrain(mesh: THREE.Mesh): void {
+    if (this.originalTerrainY.has(mesh)) return;
+    const pos = mesh.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+    const arr = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      arr[i] = pos.getY(i);
+    }
+    this.originalTerrainY.set(mesh, arr);
+  }
+
+  public autoFixTerrainUndulations(silent = false): void {
     const bermudaRoot = this.world.getBermudaModelRoot();
     if (!bermudaRoot) return;
     bermudaRoot.updateMatrixWorld(true);
@@ -1049,6 +1119,7 @@ export class MapEditorController {
       const mesh = node as THREE.Mesh;
       if (!mesh.visible || !TERRAIN_EDIT_RE.test(mesh.name)) return;
       if (/water|road/i.test(mesh.name)) return;
+      this.snapshotOriginalTerrain(mesh);
       smoothTerrainMeshVertices(mesh, {
         iterations: 3,
         spikeThreshold: 1.2,
@@ -1058,13 +1129,17 @@ export class MapEditorController {
       this.modifiedTerrainMeshes.add(mesh);
       fixedCount++;
     });
+    this.terrainAutoFixed = true;
     this.terrainCache = null;
     this.world.rebuildBermudaCollisionAndMinimap();
-    this.setStatus(
-      fixedCount > 0
-        ? `Ondulações suavizadas em ${fixedCount} malhas de terreno e colisões atualizadas!`
-        : 'Nenhuma malha de terreno pendente encontrada.',
-    );
+    if (!silent) {
+      this.saveAutosaveQuiet();
+      this.setStatus(
+        fixedCount > 0
+          ? `Ondulações suavizadas em ${fixedCount} malhas de terreno e colisões atualizadas!`
+          : 'Nenhuma malha de terreno pendente encontrada.',
+      );
+    }
   }
 
   private sculptTerrainAt(hitPoint: THREE.Vector3, isFirstSample: boolean): void {
@@ -1100,6 +1175,7 @@ export class MapEditorController {
 
     for (let ei = 0; ei < entries.length; ei++) {
       const entry = entries[ei];
+      this.snapshotOriginalTerrain(entry.mesh);
       const pos = entry.mesh.geometry.attributes.position as THREE.BufferAttribute;
       let patchMap = this.activeStrokePatchMap.get(entry.mesh);
       if (!patchMap) {
@@ -1203,6 +1279,7 @@ export class MapEditorController {
   private promoteInstancedHitToEditableMesh(
     inst: THREE.InstancedMesh,
     instanceId: number,
+    forcedName?: string,
   ): THREE.Mesh {
     const matLocal = new THREE.Matrix4();
     const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -1222,11 +1299,13 @@ export class MapEditorController {
     mesh.position.copy(pos);
     mesh.quaternion.copy(quat);
     mesh.scale.copy(scl);
-    mesh.name = `Promoted_${this.promotedUidSeq++}_${inst.name || 'Prop'}`;
+    mesh.name = forcedName || `Promoted_${this.promotedUidSeq++}_${inst.name || 'Prop'}`;
     mesh.userData = {
       ...mesh.userData,
       editorSelectable: true,
       noInstanceBatch: true,
+      editorPromoted: true,
+      persistentKey: mesh.name,
       editorLabel: inst.name ? `${inst.name} #${instanceId}` : `Objeto #${this.promotedUidSeq}`,
       editorCategory: 'props',
     };
@@ -1237,6 +1316,11 @@ export class MapEditorController {
 
     parentTarget.add(mesh);
     mesh.updateMatrixWorld(true);
+    this.promotedRecords.push({
+      instName: inst.name || '',
+      instanceId,
+      mesh,
+    });
     return mesh;
   }
 
@@ -1621,7 +1705,7 @@ export class MapEditorController {
     }
   }
 
-  public buildProjectData(): MapEditorProjectData {
+  private collectCustomAssetRecords(): SavedCustomAssetRecord[] {
     const customAssets: SavedCustomAssetRecord[] = [];
     this.catalog.forEach((def) => {
       if (def.isCustom && def.sourceBase64 && def.customKind) {
@@ -1634,6 +1718,18 @@ export class MapEditorController {
         });
       }
     });
+    return customAssets;
+  }
+
+  private async persistCustomAssetsNow(): Promise<void> {
+    const records = this.collectCustomAssetRecords();
+    await saveCustomAssetsToStorage(records);
+    this.saveAutosaveQuiet();
+  }
+
+  public buildProjectData(includeCustomBase64 = true): MapEditorProjectData {
+    this.assignPersistentKeys();
+    const customAssets = includeCustomBase64 ? this.collectCustomAssetRecords() : [];
 
     const placedItems: SavedPlacedRecord[] = [];
     this.world.editorPlacedGroup.children.forEach((child) => {
@@ -1649,9 +1745,12 @@ export class MapEditorController {
 
     const modifiedBuiltins: SavedBuiltinMod[] = [];
     this.modifiedBuiltinSet.forEach((obj) => {
-      if (!obj.name) return;
+      if (obj.userData?.editorPromoted) return;
+      const key = String(obj.userData?.persistentKey || obj.name || '');
+      if (!key) return;
       modifiedBuiltins.push({
-        name: obj.name,
+        key,
+        name: obj.name || key,
         visible: obj.visible,
         pos: [obj.position.x, obj.position.y, obj.position.z],
         rot: [obj.rotation.x, obj.rotation.y, obj.rotation.z],
@@ -1659,31 +1758,49 @@ export class MapEditorController {
       });
     });
 
+    const promotedInstanced: SavedPromotedInstancedRecord[] = this.promotedRecords.map((rec) => ({
+      instName: rec.instName,
+      instanceId: rec.instanceId,
+      newName: rec.mesh.name,
+      visible: rec.mesh.visible,
+      pos: [rec.mesh.position.x, rec.mesh.position.y, rec.mesh.position.z],
+      rot: [rec.mesh.rotation.x, rec.mesh.rotation.y, rec.mesh.rotation.z],
+      scale: [rec.mesh.scale.x, rec.mesh.scale.y, rec.mesh.scale.z],
+    }));
+
     const terrainDeltas: SavedTerrainMeshDelta[] = [];
     this.modifiedTerrainMeshes.forEach((mesh) => {
       const pos = mesh.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
       if (!pos || !mesh.name) return;
+      const orig = this.originalTerrainY.get(mesh);
       const indices: number[] = [];
       const yValues: number[] = [];
       for (let i = 0; i < pos.count; i++) {
-        indices.push(i);
-        yValues.push(Number(pos.getY(i).toFixed(3)));
+        const curY = pos.getY(i);
+        if (!orig || Math.abs(curY - orig[i]) > 0.004) {
+          indices.push(i);
+          yValues.push(Number(curY.toFixed(3)));
+        }
       }
-      terrainDeltas.push({ meshName: mesh.name, indices, yValues });
+      if (indices.length > 0) {
+        terrainDeltas.push({ meshName: mesh.name, indices, yValues });
+      }
     });
 
     return {
-      version: 1,
+      version: 2,
       savedAt: new Date().toISOString(),
       customAssets,
       placedItems,
       modifiedBuiltins,
+      promotedInstanced,
+      terrainAutoFixed: this.terrainAutoFixed,
       terrainDeltas,
     };
   }
 
   public downloadProjectJson(filename = 'projeto-bermuda-editor.json'): void {
-    const data = this.buildProjectData();
+    const data = this.buildProjectData(true);
     const json = JSON.stringify(data);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1697,30 +1814,152 @@ export class MapEditorController {
     this.setStatus(`Projeto salvo como ${filename}!`);
   }
 
+  public saveNow(): void {
+    void this.persistCustomAssetsNow().then(() => {
+      this.setStatus('Assets e progresso salvos no navegador (localStorage)!');
+    });
+  }
+
   public saveAutosaveQuiet(): void {
     try {
-      const data = this.buildProjectData();
-      // Keep localStorage under quota (~3.5MB) by skipping large embedded GLBs in autosave
-      const light: MapEditorProjectData = {
-        ...data,
-        customAssets: data.customAssets.filter((c) => c.sourceBase64.length < 400_000),
-      };
-      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(light));
+      const data = this.buildProjectData(false);
+      const ok = saveProjectToLocalStorage(data);
+      if (ok) {
+        this.lastSavedAt = new Date().toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        this.onUpdate();
+      }
     } catch {
       // Ignore storage quota overflow
     }
   }
 
+  public async waitForRestore(): Promise<void> {
+    if (this.storageRestorePromise) {
+      await this.storageRestorePromise;
+    }
+  }
+
+  public async restoreFromBrowserStorage(): Promise<void> {
+    if (this.storageRestoreStarted) {
+      return this.waitForRestore();
+    }
+    this.storageRestoreStarted = true;
+    const work = (async () => {
+      try {
+        this.ensureCatalog();
+        this.assignPersistentKeys();
+        const savedCustom = await loadCustomAssetsFromStorage();
+        const savedProj = loadProjectFromLocalStorage();
+
+        // Merge any legacy customAssets inside AUTOSAVE_KEY if present
+        const allCustom: SavedCustomAssetRecord[] = [...savedCustom];
+        const seenCustomIds = new Set(allCustom.map((c) => c.id));
+        if (savedProj?.customAssets) {
+          for (const legacy of savedProj.customAssets) {
+            if (legacy?.id && !seenCustomIds.has(legacy.id) && legacy.sourceBase64) {
+              allCustom.push(legacy);
+              seenCustomIds.add(legacy.id);
+            }
+          }
+        }
+
+        let restoredCustomCount = 0;
+        for (const rec of allCustom) {
+          if (this.catalogById.has(rec.id)) continue;
+          let def: EditorAssetDef | null = null;
+          if (rec.customKind === 'glb') {
+            def = await createCustomGlbAssetFromBuffer(
+              base64ToArrayBuffer(rec.sourceBase64),
+              rec.label,
+              rec.id,
+              true,
+            );
+            this.thumbRenderer.renderAssetThumbnail(this.renderer, def);
+          } else if (rec.customKind === 'image') {
+            def = await createCustomImageAssetFromDataUrl(
+              rec.sourceBase64,
+              rec.label,
+              rec.customImageShape ?? 'panel',
+              rec.id,
+            );
+          }
+          if (def) {
+            this.catalog.unshift(def);
+            this.catalogById.set(def.id, def);
+            restoredCustomCount++;
+          }
+        }
+
+        if (savedProj) {
+          await this.applyProjectData(savedProj, true);
+          this.lastSavedAt = new Date(savedProj.savedAt).toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
+          const totalItems =
+            (savedProj.placedItems?.length || 0) +
+            (savedProj.modifiedBuiltins?.length || 0) +
+            (savedProj.promotedInstanced?.length || 0) +
+            restoredCustomCount;
+          if (totalItems > 0 || savedProj.terrainAutoFixed || (savedProj.terrainDeltas?.length || 0) > 0) {
+            this.setStatus(
+              `Progresso restaurado do navegador (${restoredCustomCount} uploads, ${savedProj.placedItems?.length || 0} itens)!`,
+              4200,
+            );
+          }
+        } else if (restoredCustomCount > 0) {
+          this.setStatus(`${restoredCustomCount} assets salvos restaurados!`, 3400);
+        }
+        this.onUpdate();
+      } catch (err) {
+        console.warn('[MapEditor] Falha ao restaurar autosave:', err);
+      }
+    })();
+    this.storageRestorePromise = work;
+    return work;
+  }
+
+  public async resetAllSavedProgress(): Promise<void> {
+    await clearAllEditorStorage();
+    this.lastSavedAt = null;
+    this.selectObject(null);
+    this.world.editorPlacedGroup.clear();
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    // Remove custom assets from catalog
+    this.catalog = this.catalog.filter((c) => !c.isCustom);
+    this.catalogById.clear();
+    this.catalog.forEach((c) => this.catalogById.set(c.id, c));
+    this.world.rebuildBermudaCollisionAndMinimap();
+    this.setStatus('Dados salvos limpos! Recarregue a página se quiser restaurar o mapa base original.');
+    this.onUpdate();
+  }
+
   public async loadProjectJson(rawJson: string): Promise<void> {
     try {
       this.ensureCatalog();
+      this.assignPersistentKeys();
       const data = JSON.parse(rawJson) as MapEditorProjectData;
-      if (!data || data.version !== 1) {
+      if (!data || (data.version !== 1 && data.version !== 2)) {
         this.setStatus('Arquivo de projeto inválido.');
         return;
       }
+      await this.applyProjectData(data, false);
+      await this.persistCustomAssetsNow();
+      this.setStatus('Projeto carregado, salvo no navegador e colisões reconstruídas!');
+    } catch (err) {
+      console.error('[MapEditor] Falha ao carregar projeto:', err);
+      this.setStatus('Erro ao abrir projeto JSON.');
+    }
+  }
 
-      // 1. Restore custom uploaded assets
+  private async applyProjectData(data: MapEditorProjectData, skipCustomLoad: boolean): Promise<void> {
+    if (!skipCustomLoad) {
       for (const rec of data.customAssets || []) {
         if (this.catalogById.has(rec.id)) continue;
         let def: EditorAssetDef | null = null;
@@ -1745,73 +1984,111 @@ export class MapEditorController {
           this.catalogById.set(def.id, def);
         }
       }
-
-      // 2. Restore placed items
-      this.selectObject(null);
-      this.world.editorPlacedGroup.clear();
-      for (const p of data.placedItems || []) {
-        const obj = this.placeAssetAt(p.assetId, p.pos[0], p.pos[1], p.pos[2], p.rot[1]);
-        if (obj) {
-          obj.rotation.set(p.rot[0], p.rot[1], p.rot[2]);
-          obj.scale.set(p.scale[0], p.scale[1], p.scale[2]);
-          obj.updateMatrixWorld(true);
-        }
-      }
-
-      // 3. Apply modified builtins
-      const bermudaRoot = this.world.getBermudaModelRoot();
-      if (bermudaRoot && Array.isArray(data.modifiedBuiltins)) {
-        const byName = new Map<string, THREE.Object3D>();
-        bermudaRoot.traverse((n) => {
-          if (n.name) byName.set(n.name, n);
-        });
-        this.world.bermudaGroup.children.forEach((n) => {
-          if (n.name) byName.set(n.name, n);
-        });
-        data.modifiedBuiltins.forEach((mod) => {
-          const target = byName.get(mod.name);
-          if (target) {
-            target.visible = mod.visible;
-            target.position.set(mod.pos[0], mod.pos[1], mod.pos[2]);
-            target.rotation.set(mod.rot[0], mod.rot[1], mod.rot[2]);
-            target.scale.set(mod.scale[0], mod.scale[1], mod.scale[2]);
-            target.updateMatrixWorld(true);
-            this.modifiedBuiltinSet.add(target);
-          }
-        });
-      }
-
-      // 4. Restore terrain vertex deltas
-      if (bermudaRoot && Array.isArray(data.terrainDeltas)) {
-        const meshByName = new Map<string, THREE.Mesh>();
-        bermudaRoot.traverse((n) => {
-          if ((n as THREE.Mesh).isMesh && n.name) meshByName.set(n.name, n as THREE.Mesh);
-        });
-        data.terrainDeltas.forEach((td) => {
-          const m = meshByName.get(td.meshName);
-          const pos = m?.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
-          if (!m || !pos) return;
-          for (let i = 0; i < td.indices.length; i++) {
-            const idx = td.indices[i];
-            if (idx < pos.count) pos.setY(idx, td.yValues[i]);
-          }
-          pos.needsUpdate = true;
-          m.geometry.computeVertexNormals();
-          m.geometry.computeBoundingBox();
-          m.geometry.computeBoundingSphere();
-          this.modifiedTerrainMeshes.add(m);
-        });
-      }
-
-      this.undoStack.length = 0;
-      this.redoStack.length = 0;
-      this.terrainCache = null;
-      this.world.rebuildBermudaCollisionAndMinimap();
-      this.selectObject(null);
-      this.setStatus('Projeto carregado e colisões reconstruídas!');
-    } catch (err) {
-      console.error('[MapEditor] Falha ao carregar projeto:', err);
-      this.setStatus('Erro ao abrir projeto JSON.');
     }
+
+    // 2. Restore placed items
+    this.selectObject(null);
+    this.world.editorPlacedGroup.clear();
+    for (const p of data.placedItems || []) {
+      const def = this.catalogById.get(p.assetId);
+      if (!def) continue;
+      const obj = def.createInstance();
+      obj.name = `EditorPlaced_${this.placedUidSeq++}_${def.label.replace(/\s+/g, '_')}`;
+      obj.position.set(p.pos[0], p.pos[1], p.pos[2]);
+      obj.rotation.set(p.rot[0], p.rot[1], p.rot[2]);
+      obj.scale.set(p.scale[0], p.scale[1], p.scale[2]);
+      obj.userData = {
+        ...obj.userData,
+        editorSelectable: true,
+        editorPlaced: true,
+        assetId: def.id,
+        editorLabel: def.label,
+        editorCategory: def.category,
+        isEnterableBuilding: Boolean(def.isEnterable),
+        isHollowShell: false,
+        noInstanceBatch: true,
+      };
+      this.world.editorPlacedGroup.add(obj);
+      obj.updateMatrixWorld(true);
+    }
+
+    // 3. Apply promoted instanced items
+    const bermudaRoot = this.world.getBermudaModelRoot();
+    if (bermudaRoot && Array.isArray(data.promotedInstanced) && data.promotedInstanced.length > 0) {
+      const instByName = new Map<string, THREE.InstancedMesh>();
+      bermudaRoot.traverse((n) => {
+        if ((n as THREE.InstancedMesh).isInstancedMesh && n.name) {
+          instByName.set(n.name, n as THREE.InstancedMesh);
+        }
+      });
+      for (const pr of data.promotedInstanced) {
+        const inst = instByName.get(pr.instName);
+        if (!inst) continue;
+        const promoted = this.promoteInstancedHitToEditableMesh(inst, pr.instanceId, pr.newName);
+        promoted.visible = pr.visible;
+        promoted.position.set(pr.pos[0], pr.pos[1], pr.pos[2]);
+        promoted.rotation.set(pr.rot[0], pr.rot[1], pr.rot[2]);
+        promoted.scale.set(pr.scale[0], pr.scale[1], pr.scale[2]);
+        promoted.updateMatrixWorld(true);
+      }
+    }
+
+    // 4. Apply modified builtins
+    if (bermudaRoot && Array.isArray(data.modifiedBuiltins)) {
+      const byKey = new Map<string, THREE.Object3D>();
+      const byName = new Map<string, THREE.Object3D>();
+      bermudaRoot.traverse((n) => {
+        if (n.userData?.persistentKey) byKey.set(String(n.userData.persistentKey), n);
+        if (n.name) byName.set(n.name, n);
+      });
+      this.world.bermudaGroup.children.forEach((n) => {
+        if (n.userData?.persistentKey) byKey.set(String(n.userData.persistentKey), n);
+        if (n.name) byName.set(n.name, n);
+      });
+      data.modifiedBuiltins.forEach((mod) => {
+        const key = (mod as SavedBuiltinMod).key || mod.name;
+        const target = byKey.get(key) || byName.get(mod.name);
+        if (target) {
+          target.visible = mod.visible;
+          target.position.set(mod.pos[0], mod.pos[1], mod.pos[2]);
+          target.rotation.set(mod.rot[0], mod.rot[1], mod.rot[2]);
+          target.scale.set(mod.scale[0], mod.scale[1], mod.scale[2]);
+          target.updateMatrixWorld(true);
+          this.modifiedBuiltinSet.add(target);
+        }
+      });
+    }
+
+    // 5. Re-run global terrain fix if enabled previously, then apply manual terrain vertex deltas
+    if (data.terrainAutoFixed) {
+      this.autoFixTerrainUndulations(true);
+    }
+    if (bermudaRoot && Array.isArray(data.terrainDeltas)) {
+      const meshByName = new Map<string, THREE.Mesh>();
+      bermudaRoot.traverse((n) => {
+        if ((n as THREE.Mesh).isMesh && n.name) meshByName.set(n.name, n as THREE.Mesh);
+      });
+      data.terrainDeltas.forEach((td) => {
+        const m = meshByName.get(td.meshName);
+        const pos = m?.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
+        if (!m || !pos) return;
+        this.snapshotOriginalTerrain(m);
+        for (let i = 0; i < td.indices.length; i++) {
+          const idx = td.indices[i];
+          if (idx < pos.count) pos.setY(idx, td.yValues[i]);
+        }
+        pos.needsUpdate = true;
+        m.geometry.computeVertexNormals();
+        m.geometry.computeBoundingBox();
+        m.geometry.computeBoundingSphere();
+        this.modifiedTerrainMeshes.add(m);
+      });
+    }
+
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.terrainCache = null;
+    this.world.rebuildBermudaCollisionAndMinimap();
+    this.selectObject(null);
   }
 }
